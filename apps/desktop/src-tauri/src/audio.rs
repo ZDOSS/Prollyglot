@@ -238,12 +238,10 @@ pub async fn start_capture(
     state
         .caption_presentation
         .begin_session(started.session_id, started.snapshot.revision);
-    let transcript_snapshot = {
-        let mut transcript = state.transcript.lock();
-        transcript.clear();
-        transcript.snapshot().clone()
-    };
-    if let Err(error) = app.emit("transcript-update", transcript_snapshot) {
+    let transcript_update = state.transcript.lock().clear();
+    if let Some(update) = transcript_update
+        && let Err(error) = app.emit("transcript-update", &update)
+    {
         tracing::warn!(%error, "could not emit cleared transcript");
     }
     publish_runtime_snapshot(&app, &state.audio.status, started.snapshot.clone());

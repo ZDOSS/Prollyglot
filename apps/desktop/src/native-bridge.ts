@@ -21,6 +21,7 @@ import type {
   StartCaptureCommand,
   StartVisualTranslationCommand,
   TranscriptSnapshot,
+  TranscriptUpdate,
   TranslationStorageCatalog,
   UpdateConfigurationCommand,
   UpdateCaptionPresentationCommand,
@@ -98,7 +99,7 @@ export function createNativeBridge(): DesktopBridge {
     clearTranscript: async () => {
       await invoke("clear_transcript");
     },
-    onTranscriptUpdate: (callback) => listen<TranscriptSnapshot>(
+    onTranscriptUpdate: (callback) => listen<TranscriptUpdate>(
       "transcript-update",
       ({ payload }) => callback(payload)
     ),

@@ -3,6 +3,7 @@ import "./styles.css";
 import { mountAppShell } from "./app-shell";
 import { desktopBridge, isTauri } from "./bridge";
 import { CaptionOutputController, supportedSourceLanguage } from "./caption-output";
+import { transcriptUpdateFromSnapshot } from "./transcript-document";
 import {
   CaptionForm,
   FOLLOW_SYSTEM_DEFAULT,
@@ -50,7 +51,7 @@ import type {
   ModelCatalogStatus,
   ModelStatus,
   SourceSnapshot,
-  TranscriptSnapshot,
+  TranscriptUpdate,
   TranslationCatalogStatus,
   TranslationModelStatus,
   VisualModelCatalogStatus,
@@ -196,14 +197,15 @@ const workspaceNavigation = new WorkspaceNavigation({
   renderPanel: renderWorkspacePanel,
   onDestinationChange: (destination) => {
     appStore.dispatch({ type: "navigation/destination", destination });
+    if (destination === "captions") renderSessionPreview();
   }
 }, appState().navigation.viewMode);
 let transcriptPanel: TranscriptPanel;
-const captionOutput = new CaptionOutputController(
+const captionOutput = CaptionOutputController.fromService(
   translationService,
   (frame) => {
-    workspaceNavigation.refresh("transcript");
-    renderSessionPreview();
+    refreshTranscriptIfShown();
+    if (sessionPreviewVisible()) renderSessionPreview();
     return updateCaptionPresentation(frame);
   },
   (message) => {
@@ -803,12 +805,51 @@ function renderModelStatus(catalog: ModelCatalogStatus) {
   workspaceNavigation.refresh("models");
 }
 
-function renderTranscript(snapshot: TranscriptSnapshot) {
-  const accepted = appStore.dispatch({ type: "transcript/received", transcript: snapshot });
-  if (!accepted.changed && snapshot.revision < appState().transcript.revision) return;
-  captionOutput.updateTranscript(snapshot);
-  renderSessionPreview();
-  workspaceNavigation.refresh("transcript");
+let transcriptResync: Promise<void> | undefined;
+
+function sessionPreviewVisible(): boolean {
+  const navigation = workspaceNavigation.snapshot();
+  return navigation.viewMode === "compact" || navigation.destination === "captions";
+}
+
+function refreshTranscriptIfShown(): void {
+  if (workspaceNavigation.isTranscriptShown()) workspaceNavigation.refresh("transcript");
+}
+
+async function bindTranscriptUpdates(): Promise<void> {
+  const buffered: TranscriptUpdate[] = [];
+  let ready = false;
+  await onTranscriptUpdate((update) => {
+    if (!ready) buffered.push(update);
+    else renderTranscript(update);
+  });
+  const snapshot = await transcriptSnapshot();
+  const queued = buffered.splice(0);
+  ready = true;
+  renderTranscript(transcriptUpdateFromSnapshot(snapshot));
+  for (const update of queued) renderTranscript(update);
+}
+
+function renderTranscript(update: TranscriptUpdate) {
+  const accepted = appStore.dispatch({ type: "transcript/applied", update });
+  if (accepted.transcriptGap) {
+    if (!transcriptResync) {
+      transcriptResync = transcriptSnapshot()
+        .then((snapshot) => {
+          transcriptResync = undefined;
+          renderTranscript(transcriptUpdateFromSnapshot(snapshot));
+        })
+        .catch((error: unknown) => {
+          transcriptResync = undefined;
+          setCaptureNotice(error instanceof Error ? error.message : String(error), "error");
+        });
+    }
+    return;
+  }
+  if (!accepted.changed) return;
+  captionOutput.updateTranscript(appState().transcript);
+  if (sessionPreviewVisible()) renderSessionPreview();
+  refreshTranscriptIfShown();
 }
 
 type SourceRefreshResult =
@@ -1080,7 +1121,7 @@ translationTarget.addEventListener("change", () => {
     ? `Translation to ${languageLabel(targetLanguage)} runs locally.`
     : "Recognition stays local and captions remain in the spoken language.";
   renderCaptionOutputControl();
-  workspaceNavigation.refresh("transcript");
+  refreshTranscriptIfShown();
 });
 captionLanguage.addEventListener("change", () => {
   const mode = captionLanguage.value as CaptionOutputMode;
@@ -1089,7 +1130,7 @@ captionLanguage.addEventListener("change", () => {
   void persistConfiguration((config) => { config.captions.outputMode = mode; });
   captionOutput.setOutputMode(mode);
   renderCaptionOutputControl();
-  workspaceNavigation.refresh("transcript");
+  refreshTranscriptIfShown();
 });
 modelAction.addEventListener("click", async () => {
   setCaptureNotice(undefined);
@@ -1234,9 +1275,8 @@ void Promise.all([
     setCaptureNotice(message, "error");
     void reportFrontendDiagnostic("translation-model", message);
   }),
-  transcriptSnapshot().then(renderTranscript),
   onModelStatus(renderModelStatus),
-  onTranscriptUpdate(renderTranscript),
+  bindTranscriptUpdates(),
   onVisualModelStatus(renderVisualModelStatus),
   onVisualTextUpdate((update) => {
     if (acceptsVisualSessionEvent(update.sessionId, update.runtimeRevision)) {

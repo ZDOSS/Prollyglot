@@ -80,13 +80,12 @@ fn transcript_snapshot(state: State<'_, RuntimeState>) -> TranscriptSnapshot {
 
 #[tauri::command]
 fn clear_transcript(app: tauri::AppHandle, state: State<'_, RuntimeState>) -> Result<(), String> {
-    let snapshot = {
-        let mut transcript = state.transcript.lock();
-        transcript.clear();
-        transcript.snapshot().clone()
-    };
-    app.emit("transcript-update", snapshot)
-        .map_err(|error| error.to_string())
+    let update = state.transcript.lock().clear();
+    if let Some(update) = update {
+        app.emit("transcript-update", &update)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

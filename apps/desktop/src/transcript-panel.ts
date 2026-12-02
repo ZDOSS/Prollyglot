@@ -7,6 +7,31 @@ import type {
 } from "./types.ts";
 
 const BOTTOM_THRESHOLD = 48;
+export const TRANSCRIPT_ROW_HEIGHT = 96;
+export const TRANSCRIPT_OVERSCAN = 3;
+export const TRANSCRIPT_MAX_RENDERED_ROWS = 48;
+
+export function transcriptRowsToPaint(
+  visible: boolean,
+  count: number,
+  scrollTop: number,
+  viewportHeight: number
+): { start: number; end: number } {
+  if (!visible || count <= 0) return { start: 0, end: 0 };
+  const viewport = Math.max(viewportHeight, TRANSCRIPT_ROW_HEIGHT);
+  const capacity = Math.min(
+    TRANSCRIPT_MAX_RENDERED_ROWS,
+    Math.ceil(viewport / TRANSCRIPT_ROW_HEIGHT) + TRANSCRIPT_OVERSCAN * 2
+  );
+  const first = Math.max(0, Math.floor(scrollTop / TRANSCRIPT_ROW_HEIGHT) - TRANSCRIPT_OVERSCAN);
+  const start = Math.min(first, Math.max(0, count - capacity));
+  const end = Math.min(count, start + capacity);
+  return { start, end };
+}
+
+function transcriptRowKey(segment: TranscriptSegment): string {
+  return `utterance:${segment.utteranceId}`;
+}
 
 type TranslationState =
   | { phase: "ready"; text: string }
@@ -54,6 +79,7 @@ export class TranscriptPanel {
   private readonly previewContent: HTMLElement;
   private readonly presentation: TranscriptPresentation;
   private readonly actions: TranscriptPanelActions;
+  private readonly paintedTranscripts = new WeakMap<HTMLOListElement, TranscriptSnapshot>();
 
   constructor(
     previewContent: HTMLElement,
@@ -66,32 +92,38 @@ export class TranscriptPanel {
   }
 
   renderPreview(transcript: TranscriptSnapshot): void {
-    this.previewContent.replaceChildren();
     const segments = transcript.committed.slice(-6);
     if (transcript.provisional) segments.push(transcript.provisional);
     if (segments.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "session-preview-empty";
-      empty.innerHTML = `${icons.transcript}<strong>Waiting for captions</strong><span>The newest finalized and provisional text will stay visible here.</span>`;
-      this.previewContent.append(empty);
+      if (!this.previewContent.querySelector(".session-preview-empty")) {
+        this.previewContent.replaceChildren();
+        const empty = document.createElement("div");
+        empty.className = "session-preview-empty";
+        empty.innerHTML = `${icons.transcript}<strong>Waiting for captions</strong><span>The newest finalized and provisional text will stay visible here.</span>`;
+        this.previewContent.append(empty);
+      }
       return;
     }
 
-    const list = document.createElement("ol");
-    list.className = "session-preview-list";
-    list.setAttribute("aria-label", "Latest captions");
-    for (const segment of segments) {
-      const item = document.createElement("li");
-      item.className = `transcript-segment${segment.isFinal ? "" : " provisional"}`;
-      const timestamp = document.createElement("time");
-      timestamp.textContent = segment.isFinal
-        ? formatTranscriptTimestamp(segment.startMicros)
-        : "Live";
-      item.append(timestamp);
-      this.appendCaption(item, segment);
-      list.append(item);
+    let list = this.previewContent.querySelector<HTMLOListElement>(":scope > .session-preview-list");
+    if (!list) {
+      this.previewContent.replaceChildren();
+      list = document.createElement("ol");
+      list.className = "session-preview-list";
+      list.setAttribute("aria-label", "Latest captions");
+      this.previewContent.append(list);
     }
-    this.previewContent.append(list);
+    const keys = segments.map(transcriptRowKey).join("\n");
+    if (list.dataset.rowKeys !== keys) {
+      list.replaceChildren();
+      list.dataset.rowKeys = keys;
+      for (const segment of segments) list.append(this.createSegment(segment, true));
+    } else {
+      segments.forEach((segment, index) => {
+        const item = list.children[index];
+        if (item instanceof HTMLElement) this.updateSegment(item, segment, true);
+      });
+    }
     requestAnimationFrame(() => {
       this.previewContent.scrollTop = this.previewContent.scrollHeight;
     });
@@ -103,101 +135,187 @@ export class TranscriptPanel {
     options: TranscriptPanelOptions
   ): void {
     content.className = "transcript-content";
-    const previousList = content.querySelector<HTMLOListElement>(".transcript-list");
-    const previousScrollTop = previousList?.scrollTop ?? 0;
-    const previousDistanceFromBottom = previousList
-      ? previousList.scrollHeight - previousList.clientHeight - previousList.scrollTop
-      : 0;
-    const shouldFollowLatest = shouldFollowTranscriptLatest({
-      forceLatest: options.forceLatest ?? false,
-      hasPreviousList: Boolean(previousList),
-      followLatest: options.followLatest,
-      distanceFromBottom: previousDistanceFromBottom
-    });
-    content.replaceChildren();
-
-    const toolbar = document.createElement("div");
-    toolbar.className = "dialog-toolbar";
-    const summary = document.createElement("span");
-    summary.className = "dialog-summary";
-    summary.textContent = `${transcript.committed.length} finalized ${transcript.committed.length === 1 ? "caption" : "captions"}`;
-    const actions = document.createElement("div");
-    actions.className = "dialog-toolbar-actions";
-    const latest = document.createElement("button");
-    latest.type = "button";
-    latest.className = "text-button";
-    latest.textContent = "Latest";
-    latest.hidden = shouldFollowLatest;
-    const clear = document.createElement("button");
-    clear.type = "button";
-    clear.className = "text-button";
-    clear.textContent = "Clear";
-    clear.disabled = transcript.committed.length === 0 && !transcript.provisional;
-    clear.addEventListener("click", () => {
-      void this.actions.clear().catch((error: unknown) => {
-        this.actions.reportError(error instanceof Error ? error.message : String(error));
-      });
-    });
-    actions.append(latest, clear);
-    toolbar.append(summary, actions);
-    content.append(toolbar);
-
-    if (transcript.committed.length === 0 && !transcript.provisional) {
+    const frame = this.ensureTranscriptFrame(content);
+    const count = transcriptSegmentCount(transcript);
+    frame.summary.textContent = `${transcript.committed.length} finalized ${transcript.committed.length === 1 ? "caption" : "captions"}`;
+    frame.clear.disabled = count === 0;
+    if (count === 0) {
       this.actions.setFollowLatest(true);
-      const empty = document.createElement("p");
-      empty.className = "empty-copy";
-      empty.textContent = "Finalized captions from this session will appear here.";
-      content.append(empty);
+      frame.latest.hidden = true;
+      frame.empty.hidden = false;
+      frame.list.hidden = true;
+      frame.list.replaceChildren();
       return;
     }
 
-    const list = document.createElement("ol");
-    list.className = "transcript-list";
-    list.setAttribute("aria-label", "Session transcript");
-    for (const segment of transcript.committed) {
-      const item = document.createElement("li");
-      item.className = "transcript-segment";
-      const timestamp = document.createElement("time");
-      timestamp.textContent = formatTranscriptTimestamp(segment.startMicros);
-      item.append(timestamp);
-      this.appendCaption(item, segment);
-      list.append(item);
-    }
-    if (transcript.provisional) {
-      const item = document.createElement("li");
-      item.className = "transcript-segment provisional";
-      const timestamp = document.createElement("time");
-      timestamp.textContent = "Live";
-      item.append(timestamp);
-      this.appendCaption(item, transcript.provisional);
-      list.append(item);
-    }
-    content.append(list);
-
-    const updateFollowState = () => {
-      const distanceFromBottom = list.scrollHeight - list.clientHeight - list.scrollTop;
-      const follow = distanceFromBottom <= BOTTOM_THRESHOLD;
-      this.actions.setFollowLatest(follow);
-      latest.hidden = follow;
-    };
-    list.addEventListener("scroll", updateFollowState, { passive: true });
-    latest.addEventListener("click", () => {
-      this.actions.setFollowLatest(true);
-      list.scrollTop = list.scrollHeight;
-      latest.hidden = true;
+    const previousDistanceFromBottom = frame.list.hidden
+      ? 0
+      : frame.list.scrollHeight - frame.list.clientHeight - frame.list.scrollTop;
+    const shouldFollowLatest = shouldFollowTranscriptLatest({
+      forceLatest: options.forceLatest ?? false,
+      hasPreviousList: frame.list.childElementCount > 0,
+      followLatest: options.followLatest,
+      distanceFromBottom: previousDistanceFromBottom
     });
+    frame.empty.hidden = true;
+    frame.list.hidden = false;
+    frame.latest.hidden = shouldFollowLatest;
+    this.paintedTranscripts.set(frame.list, transcript);
+    const viewport = frame.list.clientHeight || 320;
+    const range = transcriptRowsToPaint(true, count, frame.list.scrollTop, viewport);
+    this.paintTranscriptRows(frame.list, transcript, range.start, range.end);
 
     requestAnimationFrame(() => {
       if (shouldFollowLatest) {
         this.actions.setFollowLatest(true);
-        list.scrollTop = list.scrollHeight;
-        latest.hidden = true;
-      } else {
-        this.actions.setFollowLatest(false);
-        list.scrollTop = Math.min(previousScrollTop, list.scrollHeight - list.clientHeight);
-        latest.hidden = false;
+        frame.list.scrollTop = frame.list.scrollHeight;
+        frame.latest.hidden = true;
+        const pinned = transcriptRowsToPaint(
+          true,
+          count,
+          frame.list.scrollTop,
+          frame.list.clientHeight || viewport
+        );
+        this.paintTranscriptRows(frame.list, transcript, pinned.start, pinned.end);
       }
     });
+  }
+
+  private ensureTranscriptFrame(content: HTMLElement): {
+    summary: HTMLElement;
+    latest: HTMLButtonElement;
+    clear: HTMLButtonElement;
+    empty: HTMLElement;
+    list: HTMLOListElement;
+  } {
+    const existing = content.querySelector<HTMLOListElement>(":scope > .transcript-list");
+    const summary = content.querySelector<HTMLElement>(":scope > .dialog-toolbar .dialog-summary");
+    const latest = content.querySelector<HTMLButtonElement>(":scope > .dialog-toolbar .transcript-latest");
+    const clear = content.querySelector<HTMLButtonElement>(":scope > .dialog-toolbar .transcript-clear");
+    const empty = content.querySelector<HTMLElement>(":scope > .empty-copy");
+    if (existing && summary && latest && clear && empty) {
+      return { summary, latest, clear, empty, list: existing };
+    }
+
+    content.replaceChildren();
+    const toolbar = document.createElement("div");
+    toolbar.className = "dialog-toolbar";
+    const summaryNode = document.createElement("span");
+    summaryNode.className = "dialog-summary";
+    const actions = document.createElement("div");
+    actions.className = "dialog-toolbar-actions";
+    const latestButton = document.createElement("button");
+    latestButton.type = "button";
+    latestButton.className = "text-button transcript-latest";
+    latestButton.textContent = "Latest";
+    const clearButton = document.createElement("button");
+    clearButton.type = "button";
+    clearButton.className = "text-button transcript-clear";
+    clearButton.textContent = "Clear";
+    clearButton.addEventListener("click", () => {
+      void this.actions.clear().catch((error: unknown) => {
+        this.actions.reportError(error instanceof Error ? error.message : String(error));
+      });
+    });
+    actions.append(latestButton, clearButton);
+    toolbar.append(summaryNode, actions);
+
+    const emptyCopy = document.createElement("p");
+    emptyCopy.className = "empty-copy";
+    emptyCopy.textContent = "Finalized captions from this session will appear here.";
+
+    const list = document.createElement("ol");
+    list.className = "transcript-list";
+    list.setAttribute("aria-label", "Session transcript");
+    list.style.setProperty("--transcript-row-height", `${TRANSCRIPT_ROW_HEIGHT}px`);
+    const spacer = document.createElement("li");
+    spacer.className = "transcript-spacer";
+    spacer.setAttribute("aria-hidden", "true");
+    list.append(spacer);
+    latestButton.addEventListener("click", () => {
+      this.actions.setFollowLatest(true);
+      list.scrollTop = list.scrollHeight;
+      latestButton.hidden = true;
+    });
+    list.addEventListener("scroll", () => {
+      const distanceFromBottom = list.scrollHeight - list.clientHeight - list.scrollTop;
+      const follow = distanceFromBottom <= BOTTOM_THRESHOLD;
+      this.actions.setFollowLatest(follow);
+      latestButton.hidden = follow;
+      const transcript = this.paintedTranscripts.get(list);
+      const count = transcript ? transcriptSegmentCount(transcript) : 0;
+      const range = transcriptRowsToPaint(true, count, list.scrollTop, list.clientHeight || 320);
+      if (transcript) this.paintTranscriptRows(list, transcript, range.start, range.end);
+    }, { passive: true });
+    content.append(toolbar, emptyCopy, list);
+    return { summary: summaryNode, latest: latestButton, clear: clearButton, empty: emptyCopy, list };
+  }
+
+  private paintTranscriptRows(
+    list: HTMLOListElement,
+    transcript: TranscriptSnapshot,
+    start: number,
+    end: number
+  ): void {
+    const count = transcriptSegmentCount(transcript);
+    const spacer = list.querySelector<HTMLElement>(":scope > .transcript-spacer")
+      ?? list.appendChild(document.createElement("li"));
+    spacer.className = "transcript-spacer";
+    spacer.style.height = `${count * TRANSCRIPT_ROW_HEIGHT}px`;
+    const wanted = new Map<string, { segment: TranscriptSegment; index: number }>();
+    for (let index = start; index < end; index += 1) {
+      const segment = transcriptSegmentAt(transcript, index);
+      if (segment) wanted.set(transcriptRowKey(segment), { segment, index });
+    }
+    const existing = new Map<string, HTMLElement>();
+    for (const child of [...list.querySelectorAll<HTMLElement>(":scope > .transcript-segment")]) {
+      const key = child.dataset.rowKey;
+      if (!key || !wanted.has(key)) child.remove();
+      else existing.set(key, child);
+    }
+    for (const [key, { segment, index }] of wanted) {
+      let item = existing.get(key);
+      if (!item) {
+        item = this.createSegment(segment, false);
+        item.dataset.rowKey = key;
+        list.append(item);
+      } else {
+        this.updateSegment(item, segment, false);
+      }
+      item.style.top = `${index * TRANSCRIPT_ROW_HEIGHT}px`;
+    }
+  }
+
+  private createSegment(segment: TranscriptSegment, preview: boolean): HTMLElement {
+    const item = document.createElement("li");
+    if (!preview) item.dataset.rowKey = transcriptRowKey(segment);
+    const timestamp = document.createElement("time");
+    item.append(timestamp);
+    this.updateSegment(item, segment, preview);
+    return item;
+  }
+
+  private updateSegment(item: HTMLElement, segment: TranscriptSegment, preview: boolean): void {
+    item.className = `transcript-segment${segment.isFinal ? "" : " provisional"}`;
+    const timestamp = item.querySelector("time") ?? item.appendChild(document.createElement("time"));
+    const stamp = segment.isFinal ? formatTranscriptTimestamp(segment.startMicros) : "Live";
+    if (timestamp.textContent !== stamp) timestamp.textContent = stamp;
+    const translated = this.presentation.translationFor(segment);
+    const signature = [
+      segment.text,
+      segment.sourceLanguage,
+      segment.isFinal,
+      this.presentation.outputMode(),
+      this.presentation.translationTarget(),
+      translated?.phase ?? "",
+      translated?.phase === "ready" ? translated.text : "",
+      this.presentation.isTranslationPending(segment)
+    ].join("\n");
+    if (item.dataset.captionSignature === signature && item.querySelector(".transcript-copy")) return;
+    item.dataset.captionSignature = signature;
+    item.querySelector(".transcript-copy")?.remove();
+    this.appendCaption(item, segment);
+    if (preview) item.dataset.rowKey = transcriptRowKey(segment);
   }
 
   private appendCaption(item: HTMLElement, segment: TranscriptSegment): void {
@@ -242,4 +360,17 @@ export class TranscriptPanel {
     }
     item.append(copy);
   }
+}
+
+function transcriptSegmentCount(transcript: TranscriptSnapshot): number {
+  return transcript.committed.length + (transcript.provisional ? 1 : 0);
+}
+
+function transcriptSegmentAt(
+  transcript: TranscriptSnapshot,
+  index: number
+): TranscriptSegment | undefined {
+  if (index < transcript.committed.length) return transcript.committed[index];
+  if (transcript.provisional && index === transcript.committed.length) return transcript.provisional;
+  return undefined;
 }

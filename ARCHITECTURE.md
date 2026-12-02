@@ -252,6 +252,17 @@ Other bounded boundaries include:
 
 No queue is allowed to grow in proportion to playback duration.
 
+The transcript store keeps the full session so scrollback stays complete. The
+transcription worker does not republish that history on each word: a changed
+partial replaces one hypothesis, and a finalized utterance appends one segment.
+Full snapshots are used for startup, Clear, and recovery when a revision gap
+shows that an event was missed. The transcript page paints only its visible
+window and skips that paint while the page is hidden. Caption rows are
+identified by session and utterance, so a recognizer correction patches the
+same overlay line. Each translation remembers the source text it came from and
+cannot replace a newer correction. The translation line keeps a reserved
+height so a pending status does not resize the row.
+
 ## Inference resource ownership
 
 `crates/resource-coordinator` supplies RAII leases for three runtime kinds:

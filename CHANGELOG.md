@@ -5,6 +5,17 @@ Versioning while it is in the `0.x` pre-release line.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-02
+
+- Keep a bilingual caption on the same overlay row when recognition corrects
+  the line. Show the previous translation until a newer one arrives, and ignore
+  a late translation of wording that has already been replaced.
+- Reserve translation space and patch overlay rows in place so caption height
+  stays steady.
+- Send transcript partials and finalized lines as small updates. Keep the full
+  session for scrollback, paint only the visible transcript rows, and skip that
+  paint while the transcript page is hidden.
+
 ## [0.6.0] - 2026-09-09
 
 - Add experimental Ubuntu DMA-BUF capture through offscreen EGL/GLES for
