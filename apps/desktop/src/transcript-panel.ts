@@ -18,38 +18,113 @@ export interface TranscriptLayoutWindow {
   total: number;
 }
 
+/** Prefix offsets for transcript rows. Lookups do not walk the session. */
+export class TranscriptRowIndex {
+  private readonly offsets: number[] = [0];
+
+  count(): number {
+    return Math.max(0, this.offsets.length - 1);
+  }
+
+  total(): number {
+    return this.offsets[this.offsets.length - 1] ?? 0;
+  }
+
+  offsetAt(index: number): number {
+    if (index <= 0) return 0;
+    if (index >= this.offsets.length) return this.total();
+    return this.offsets[index] ?? 0;
+  }
+
+  reset(): void {
+    this.offsets.length = 1;
+    this.offsets[0] = 0;
+  }
+
+  grow(count: number, heightAt: (index: number) => number): void {
+    if (count < this.count()) {
+      this.offsets.length = count + 1;
+      return;
+    }
+    while (this.count() < count) {
+      const index = this.count();
+      const height = Math.max(1, heightAt(index));
+      this.offsets.push(this.total() + height);
+    }
+  }
+
+  setHeight(index: number, height: number): boolean {
+    if (index < 0 || index >= this.count()) return false;
+    const next = Math.max(1, height);
+    const current = this.offsetAt(index + 1) - this.offsetAt(index);
+    const delta = next - current;
+    if (delta === 0) return false;
+    for (let cursor = index + 1; cursor < this.offsets.length; cursor += 1) {
+      this.offsets[cursor] = (this.offsets[cursor] ?? 0) + delta;
+    }
+    return true;
+  }
+
+  firstRowAt(scrollTop: number): number {
+    const count = this.count();
+    if (count <= 0) return 0;
+    const target = Math.max(0, scrollTop);
+    let low = 0;
+    let high = count;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (this.offsetAt(mid + 1) <= target) low = mid + 1;
+      else high = mid;
+    }
+    return Math.min(low, count - 1);
+  }
+
+  window(scrollTop: number, viewportHeight: number): TranscriptLayoutWindow {
+    const count = this.count();
+    if (count <= 0) return { start: 0, end: 0, offset: 0, total: 0 };
+    const viewport = Math.max(viewportHeight, 1);
+    const firstVisible = this.firstRowAt(scrollTop);
+    const start = Math.max(0, firstVisible - TRANSCRIPT_OVERSCAN);
+    const viewportEnd = Math.max(0, scrollTop) + viewport;
+    let end = firstVisible;
+    while (
+      end < count
+      && end - start < TRANSCRIPT_MAX_RENDERED_ROWS
+      && this.offsetAt(end) < viewportEnd
+    ) {
+      end += 1;
+    }
+    if (end === firstVisible && end < count) end += 1;
+    const overscanEnd = Math.min(count, end + TRANSCRIPT_OVERSCAN, start + TRANSCRIPT_MAX_RENDERED_ROWS);
+    return {
+      start,
+      end: overscanEnd,
+      offset: this.offsetAt(start),
+      total: this.total()
+    };
+  }
+}
+
+export function transcriptAnchorAfterResize(
+  followLatest: boolean,
+  anchorIndex: number,
+  anchorOffset: number,
+  index: TranscriptRowIndex,
+  viewportHeight: number
+): number {
+  if (followLatest) return Math.max(0, index.total() - Math.max(viewportHeight, 1));
+  return Math.max(0, index.offsetAt(anchorIndex) + anchorOffset);
+}
+
 export function transcriptLayoutWindow(
   count: number,
   scrollTop: number,
   viewportHeight: number,
   heightAt: (index: number) => number = () => TRANSCRIPT_ROW_HEIGHT
 ): TranscriptLayoutWindow {
-  if (count <= 0) return { start: 0, end: 0, offset: 0, total: 0 };
-  const safeScroll = Math.max(0, scrollTop);
-  let total = 0;
-  let start = 0;
-  let before = 0;
-  for (let index = 0; index < count; index += 1) {
-    const height = Math.max(1, heightAt(index));
-    if (before + height <= safeScroll) {
-      before += height;
-      start = index + 1;
-    }
-    total += height;
-  }
-  start = Math.max(0, Math.min(start, count) - TRANSCRIPT_OVERSCAN);
-  let offset = 0;
-  for (let index = 0; index < start; index += 1) offset += Math.max(1, heightAt(index));
-  const viewport = Math.max(viewportHeight, 1);
-  const limit = viewport + TRANSCRIPT_OVERSCAN * TRANSCRIPT_ROW_HEIGHT;
-  let end = start;
-  let covered = 0;
-  while (end < count && end - start < TRANSCRIPT_MAX_RENDERED_ROWS && covered < limit) {
-    covered += Math.max(1, heightAt(end));
-    end += 1;
-  }
-  if (end === start && start < count) end = start + 1;
-  return { start, end, offset, total };
+  const index = new TranscriptRowIndex();
+  index.grow(count, heightAt);
+  return index.window(scrollTop, viewportHeight);
 }
 
 export function transcriptRowsToPaint(
@@ -115,6 +190,9 @@ export class TranscriptPanel {
   private readonly actions: TranscriptPanelActions;
   private readonly paintedTranscripts = new WeakMap<HTMLOListElement, TranscriptSnapshot>();
   private readonly rowHeights = new Map<string, number>();
+  private readonly rowIndex = new TranscriptRowIndex();
+  private readonly rowKeys: string[] = [];
+  private followLatest = true;
   private measuring = false;
 
   constructor(
@@ -196,6 +274,7 @@ export class TranscriptPanel {
     frame.empty.hidden = true;
     frame.list.hidden = false;
     frame.latest.hidden = shouldFollowLatest;
+    this.followLatest = shouldFollowLatest;
     this.paintedTranscripts.set(frame.list, transcript);
     const viewport = frame.list.clientHeight || 320;
     this.paintTranscriptWindow(frame.list, transcript, frame.list.scrollTop, viewport);
@@ -276,6 +355,7 @@ export class TranscriptPanel {
     list.addEventListener("scroll", () => {
       const distanceFromBottom = list.scrollHeight - list.clientHeight - list.scrollTop;
       const follow = distanceFromBottom <= BOTTOM_THRESHOLD;
+      this.followLatest = follow;
       this.actions.setFollowLatest(follow);
       latestButton.hidden = follow;
       const transcript = this.paintedTranscripts.get(list);
@@ -293,14 +373,34 @@ export class TranscriptPanel {
     scrollTop: number,
     viewport: number
   ): void {
-    const count = transcriptSegmentCount(transcript);
-    const layout = transcriptLayoutWindow(
-      count,
-      scrollTop,
-      viewport,
-      (index) => this.rowHeightAt(transcript, index)
-    );
+    this.syncRowIndex(transcript);
+    const layout = this.rowIndex.window(scrollTop, viewport);
     this.paintTranscriptRows(list, transcript, layout);
+  }
+
+  private syncRowIndex(transcript: TranscriptSnapshot): void {
+    const count = transcriptSegmentCount(transcript);
+    const previous = this.rowIndex.count();
+    const prefixStable = previous === 0
+      || this.rowKeyAt(transcript, previous - 1) === this.rowKeys[previous - 1];
+    if (!prefixStable || count < previous) {
+      this.rowIndex.reset();
+      this.rowKeys.length = 0;
+      this.rowIndex.grow(count, (index) => this.rowHeightAt(transcript, index));
+      for (let index = 0; index < count; index += 1) this.rowKeys[index] = this.rowKeyAt(transcript, index);
+      return;
+    }
+    if (count > previous) {
+      this.rowIndex.grow(count, (index) => this.rowHeightAt(transcript, index));
+    }
+    for (let index = Math.max(0, previous - 1); index < count; index += 1) {
+      this.rowKeys[index] = this.rowKeyAt(transcript, index);
+    }
+  }
+
+  private rowKeyAt(transcript: TranscriptSnapshot, index: number): string {
+    const segment = transcriptSegmentAt(transcript, index);
+    return segment ? transcriptRowKey(segment) : "";
   }
 
   private rowHeightAt(transcript: TranscriptSnapshot, index: number): number {
@@ -314,18 +414,31 @@ export class TranscriptPanel {
     this.measuring = true;
     requestAnimationFrame(() => {
       this.measuring = false;
+      const anchorIndex = this.rowIndex.firstRowAt(list.scrollTop);
+      const anchorOffset = list.scrollTop - this.rowIndex.offsetAt(anchorIndex);
+      const follow = this.followLatest;
       let changed = false;
       for (const item of list.querySelectorAll<HTMLElement>(":scope > .transcript-segment")) {
         const key = item.dataset.rowKey;
+        const index = Number(item.dataset.rowIndex);
         const height = item.offsetHeight;
-        if (!key || height <= 0 || this.rowHeights.get(key) === height) continue;
+        if (!key || !Number.isInteger(index) || height <= 0 || this.rowHeights.get(key) === height) continue;
         this.rowHeights.set(key, height);
-        changed = true;
+        changed = this.rowIndex.setHeight(index, height) || changed;
       }
       if (!changed) return;
       const transcript = this.paintedTranscripts.get(list);
       if (!transcript) return;
-      this.paintTranscriptWindow(list, transcript, list.scrollTop, list.clientHeight || 320);
+      const viewport = list.clientHeight || 320;
+      const scrollTop = transcriptAnchorAfterResize(
+        follow,
+        anchorIndex,
+        anchorOffset,
+        this.rowIndex,
+        viewport
+      );
+      list.scrollTop = scrollTop;
+      this.paintTranscriptWindow(list, transcript, scrollTop, viewport);
     });
   }
 
@@ -349,7 +462,6 @@ export class TranscriptPanel {
       if (!key || !wanted.has(key)) child.remove();
       else existing.set(key, child);
     }
-    let top = layout.offset;
     for (let index = layout.start; index < layout.end; index += 1) {
       const segment = transcriptSegmentAt(transcript, index);
       if (!segment) continue;
@@ -362,8 +474,8 @@ export class TranscriptPanel {
       } else {
         this.updateSegment(item, segment, false);
       }
-      item.style.top = `${top}px`;
-      top += this.rowHeightAt(transcript, index);
+      item.dataset.rowIndex = String(index);
+      item.style.top = `${this.rowIndex.offsetAt(index)}px`;
     }
   }
 

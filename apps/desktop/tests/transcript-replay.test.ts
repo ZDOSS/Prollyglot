@@ -5,6 +5,9 @@ import { createInitialAppState, reduceAppState } from "../src/app-store.ts";
 import { TranscriptRecoveryQueue, applyTranscriptUpdate } from "../src/transcript-document.ts";
 import {
   TRANSCRIPT_MAX_RENDERED_ROWS,
+  TranscriptRowIndex,
+  transcriptAnchorAfterResize,
+  transcriptLayoutWindow,
   transcriptRowsToPaint
 } from "../src/transcript-panel.ts";
 import {
@@ -62,6 +65,35 @@ test("gap recovery replays captions that arrive while the snapshot is in flight"
   }
   assert.equal(snapshot.committed.map((item) => item.text).join(" "), "earlier line. latest words.");
   assert.equal(snapshot.revision, 12);
+});
+
+test("a scrolled transcript window includes the rows inside the viewport", () => {
+  const layout = transcriptLayoutWindow(20, 2_400, 320, () => 240);
+  assert.ok(layout.start <= 10);
+  assert.ok(layout.end > 11);
+  assert.equal(layout.offset, layout.start * 240);
+  assert.equal(layout.total, 20 * 240);
+});
+
+test("row offsets stay indexed so a long session is not scanned again", () => {
+  const index = new TranscriptRowIndex();
+  let reads = 0;
+  index.grow(5_000, () => {
+    reads += 1;
+    return 96;
+  });
+  assert.equal(reads, 5_000);
+  reads = 0;
+  const layout = index.window(400_000, 320);
+  assert.equal(reads, 0);
+  assert.ok(layout.end - layout.start <= TRANSCRIPT_MAX_RENDERED_ROWS);
+  assert.ok(layout.end > layout.start);
+  assert.equal(index.setHeight(4_990, 240), true);
+  assert.equal(index.total(), 5_000 * 96 + (240 - 96));
+  const pinned = transcriptAnchorAfterResize(true, 0, 0, index, 320);
+  assert.equal(pinned, index.total() - 320);
+  const kept = transcriptAnchorAfterResize(false, 10, 12, index, 320);
+  assert.equal(kept, index.offsetAt(10) + 12);
 });
 
 test("a long ASR replay keeps each update and each paint bounded", () => {
