@@ -73,3 +73,30 @@ export function transcriptUpdateFromSnapshot(snapshot: TranscriptSnapshot): Tran
     committed: snapshot.committed
   };
 }
+
+/**
+ * Holds transcript events that arrive while a snapshot is in flight so they
+ * can be applied after that snapshot instead of being dropped as a gap.
+ */
+export class TranscriptRecoveryQueue {
+  private active = false;
+  private readonly queued: TranscriptUpdate[] = [];
+
+  isActive(): boolean {
+    return this.active;
+  }
+
+  begin(): void {
+    this.active = true;
+  }
+
+  enqueue(update: TranscriptUpdate): void {
+    this.queued.push(update);
+  }
+
+  finish(): TranscriptUpdate[] {
+    const queued = this.queued.splice(0);
+    this.active = false;
+    return queued;
+  }
+}

@@ -10,6 +10,7 @@ import {
 import {
   captionRowViews,
   diffCaptionRows,
+  selectCaptionViews,
   showsTranslationPlaceholder
 } from "../src/caption-rows.ts";
 import { TRANSLATION_MODELS } from "../src/translation-catalog.ts";
@@ -168,6 +169,105 @@ test("a late translation does not overwrite a newer caption correction", async (
   assert.equal(entry.translation, "hello, friend");
   assert.equal(showsTranslationPlaceholder(entry), false);
   mock.timers.reset();
+});
+
+test("a failed final translation is not requested again until the wording changes", async () => {
+  const translator = new FakeTranslator();
+  const controller = controllerFor(translator);
+  controller.updateTranscript({
+    revision: 1,
+    committed: [segment(4, "buenos dias", true, 400)]
+  });
+  const failed = translator.requests.find((request) => request.text === "buenos dias");
+  assert.ok(failed);
+  failed.reject(new Error("The translator stopped."));
+  await flush();
+  const attempts = translator.requests.filter((request) => request.text === "buenos dias").length;
+
+  controller.updateTranscript({
+    revision: 2,
+    committed: [segment(4, "buenos dias", true, 400)],
+    provisional: segment(5, "otra frase", false, 900)
+  });
+  assert.equal(
+    translator.requests.filter((request) => request.text === "buenos dias").length,
+    attempts
+  );
+
+  controller.updateTranscript({
+    revision: 3,
+    committed: [segment(4, "buenos días", true, 480)]
+  });
+  assert.ok(translator.requests.some((request) => request.text === "buenos días"));
+});
+
+test("clearing the transcript ignores a translation started before the clear", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const translator = new FakeTranslator();
+  const controller = controllerFor(translator);
+  controller.updateTranscript({
+    revision: 1,
+    provisional: segment(9, "hola amigo", false, 200),
+    committed: []
+  });
+  t.mock.timers.tick(1_000);
+  controller.updateTranscript({
+    revision: 2,
+    committed: [segment(9, "hola, amigo", true, 520)]
+  });
+  const stale = translator.requests.find((request) => request.text === "hola, amigo");
+  assert.ok(stale);
+
+  controller.updateTranscript({ revision: 3, committed: [] });
+  controller.updateTranscript({
+    revision: 4,
+    provisional: segment(9, "adios amigo", false, 900),
+    committed: []
+  });
+  t.mock.timers.tick(1_000);
+  stale.resolve("hello, friend");
+  await flush();
+  assert.notEqual(controller.entries()[0]?.translation, "hello, friend");
+
+  const current = translator.requests.find((request) => request.text === "adios amigo");
+  assert.ok(current);
+  current.resolve("goodbye, friend");
+  await flush();
+  assert.equal(controller.entries()[0]?.key, "7:9");
+  assert.equal(controller.entries()[0]?.translation, "goodbye, friend");
+  mock.timers.reset();
+});
+
+test("shorter caption text brings hidden history back for measurement", () => {
+  const frame: CaptionPresentationFrame = {
+    sessionId: 7,
+    runtimeRevision: 3,
+    presentationRevision: 2,
+    phase: "holding",
+    readableAtMs: 1,
+    mode: "both",
+    targetLanguage: "en",
+    entries: [
+      { key: "7:1", sourceLanguage: "es", original: "una", translation: "one", translationPending: false, isFinal: true },
+      { key: "7:2", sourceLanguage: "es", original: "dos", translation: "two", translationPending: false, isFinal: true }
+    ]
+  };
+  const full = captionRowViews(frame, 3);
+  const fitted = selectCaptionViews(full, full, ["7:2"], false);
+  assert.equal(fitted.retainFit, true);
+  assert.deepEqual(fitted.views.map((view) => view.key), ["7:2"]);
+
+  const shorter: CaptionPresentationFrame = {
+    ...frame,
+    presentationRevision: 3,
+    entries: [
+      { key: "7:1", sourceLanguage: "es", original: "una", translation: "one", translationPending: false, isFinal: true },
+      { key: "7:2", sourceLanguage: "es", original: "2", translationPending: true, isFinal: true }
+    ]
+  };
+  const restored = selectCaptionViews(full, captionRowViews(shorter, 3), ["7:2"], false);
+  assert.equal(restored.retainFit, false);
+  assert.deepEqual(restored.views.map((view) => view.key), ["7:1", "7:2"]);
 });
 
 test("caption corrections patch the same reserved row", () => {

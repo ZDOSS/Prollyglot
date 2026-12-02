@@ -6,6 +6,7 @@ import { desktopBridge, isTauri } from "./bridge";
 import {
   captionRowViews,
   diffCaptionRows,
+  selectCaptionViews,
   type CaptionRowView
 } from "./caption-rows";
 import { PresentationCursor, captionDisplayState } from "./presentation-state";
@@ -38,8 +39,8 @@ let frame: CaptionPresentationFrame | undefined;
 let overlaySettings: OverlaySettings = { ...DEFAULT_OVERLAY_SETTINGS };
 let visibilityTimer: number | undefined;
 let renderedRows: CaptionRowView[] = [];
+let fullRows: CaptionRowView[] = [];
 let fittedKeys: string[] | undefined;
-let requestedKeys: string[] | undefined;
 
 declare global {
   interface Window {
@@ -122,16 +123,11 @@ function fitHistoryWithoutClipping(): void {
 function renderCaption(forceMeasure = false): boolean {
   const mode = frame?.mode ?? "original";
   captionText.dataset.mode = mode;
-  let views = captionRowViews(frame, overlaySettings.maximumLines);
-  const keys = views.map((view) => view.key);
-  if (forceMeasure) fittedKeys = undefined;
-  if (fittedKeys && requestedKeys && sameKeys(requestedKeys, keys)) {
-    const allowed = new Set(fittedKeys);
-    views = views.filter((view) => allowed.has(view.key));
-  } else {
-    fittedKeys = undefined;
-  }
-  requestedKeys = keys;
+  const nextFull = captionRowViews(frame, overlaySettings.maximumLines);
+  const selected = selectCaptionViews(fullRows, nextFull, fittedKeys, forceMeasure);
+  fullRows = nextFull;
+  const views = selected.views;
+  if (!selected.retainFit) fittedKeys = undefined;
   const diff = diffCaptionRows(renderedRows, views);
   const existing = new Map<string, HTMLElement>();
   for (const child of captionText.querySelectorAll<HTMLElement>(":scope > .caption-entry")) {
@@ -154,10 +150,6 @@ function renderCaption(forceMeasure = false): boolean {
   if (surface.hidden || (!forceMeasure && !diff.measureLayout)) return false;
   fitHistoryWithoutClipping();
   return true;
-}
-
-function sameKeys(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((key, index) => key === right[index]);
 }
 
 function cancelVisibilityTimer(): void {

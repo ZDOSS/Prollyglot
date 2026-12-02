@@ -45,6 +45,21 @@ export function captionRowViews(
   ));
 }
 
+export function selectCaptionViews(
+  previousFull: readonly CaptionRowView[],
+  nextFull: readonly CaptionRowView[],
+  fittedKeys: readonly string[] | undefined,
+  forceMeasure: boolean
+): { views: CaptionRowView[]; retainFit: boolean } {
+  const contentChanged = forceMeasure || diffCaptionRows(previousFull, nextFull).measureLayout;
+  if (!contentChanged && fittedKeys && fittedKeys.length > 0 && fittedKeys.length < nextFull.length) {
+    const allowed = new Set(fittedKeys);
+    const retained = nextFull.filter((view) => allowed.has(view.key));
+    if (retained.length === fittedKeys.length) return { views: retained, retainFit: true };
+  }
+  return { views: [...nextFull], retainFit: false };
+}
+
 export function diffCaptionRows(
   previous: readonly CaptionRowView[],
   next: readonly CaptionRowView[]

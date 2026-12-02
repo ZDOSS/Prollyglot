@@ -47,6 +47,7 @@ interface InflightTranslation {
   sourceText: string;
   sessionId: string;
   targetLanguage: TranslationLanguage;
+  epoch: number;
 }
 
 export interface CaptionTranslationClient {
@@ -86,6 +87,7 @@ export class CaptionOutputController {
   private liveReadyAtMs = 0;
   private lastLiveStartedAtMs = 0;
   private liveTimer?: ReturnType<typeof setTimeout>;
+  private translationEpoch = 1;
   private presentationEpoch?: PresentationEpoch;
   private presentationRevision = 0;
   private readableAtMs = 0;
@@ -204,9 +206,7 @@ export class CaptionOutputController {
   setTranslationTarget(targetLanguage: TranslationLanguage): void {
     if (this.targetLanguage === targetLanguage) return;
     this.targetLanguage = targetLanguage;
-    this.utterances.clear();
-    this.pending.clear();
-    this.closeSession("The caption translation language changed.");
+    this.discardTranslations("The caption translation language changed.");
     this.scheduleTranslations();
     this.publish();
   }
@@ -214,11 +214,7 @@ export class CaptionOutputController {
   updateTranscript(transcript: TranscriptSnapshot): void {
     this.transcript = transcript;
     if (transcript.committed.length === 0 && !transcript.provisional) {
-      this.utterances.clear();
-      this.pending.clear();
-      this.liveCandidate = undefined;
-      this.liveRequest = undefined;
-      this.cancelLiveTimer();
+      this.discardTranslations("The caption transcript was cleared.");
       this.publish();
       return;
     }
@@ -308,6 +304,7 @@ export class CaptionOutputController {
         || sourceLanguage === this.targetLanguage
         || !this.translationModelUsable(sourceLanguage)
         || this.translationMatchesCurrent(record, segment.text)
+        || record.failure?.generation === record.generation
         || this.sameInflight(this.pending.get(segment.utteranceId), segment.utteranceId, record, segment.text)
         || this.sameInflight(this.liveRequest, segment.utteranceId, record, segment.text)
       ) continue;
@@ -316,7 +313,8 @@ export class CaptionOutputController {
         generation: record.generation,
         sourceText: segment.text,
         sessionId: session.id,
-        targetLanguage: this.targetLanguage
+        targetLanguage: this.targetLanguage,
+        epoch: this.translationEpoch
       };
       this.pending.set(segment.utteranceId, inflight);
       void this.translateFinal(session, segment, sourceLanguage, inflight);
@@ -340,11 +338,11 @@ export class CaptionOutputController {
         text: inflight.sourceText,
         coalesceKey: `caption-final:${inflight.utteranceId}`
       });
-      if (this.canAccept(session.id, inflight.targetLanguage)) {
+      if (this.canAccept(session.id, inflight.targetLanguage, inflight.epoch)) {
         this.acceptTranslation(inflight.utteranceId, inflight.generation, inflight.sourceText, text);
       }
     } catch (error) {
-      if (!isExpectedTranslationCancellation(error) && this.canAccept(session.id, inflight.targetLanguage)) {
+      if (!isExpectedTranslationCancellation(error) && this.canAccept(session.id, inflight.targetLanguage, inflight.epoch)) {
         this.recordFailure(inflight, error instanceof Error ? error.message : String(error));
         const message = error instanceof Error ? error.message : String(error);
         this.reportError(`Translation stopped: ${message}`);
@@ -384,7 +382,8 @@ export class CaptionOutputController {
       generation: record.generation,
       sourceText: segment.text,
       sessionId: session.id,
-      targetLanguage: this.targetLanguage
+      targetLanguage: this.targetLanguage,
+      epoch: this.translationEpoch
     };
     this.liveRequest = inflight;
     this.lastLiveStartedAtMs = Date.now();
@@ -398,7 +397,7 @@ export class CaptionOutputController {
         text: inflight.sourceText,
         coalesceKey: `caption-live:${inflight.utteranceId}`
       });
-      if (this.canAccept(session.id, inflight.targetLanguage) && this.utteranceStillPresent(inflight.utteranceId)) {
+      if (this.canAccept(session.id, inflight.targetLanguage, inflight.epoch) && this.utteranceStillPresent(inflight.utteranceId)) {
         this.acceptTranslation(inflight.utteranceId, inflight.generation, inflight.sourceText, text);
       }
     } catch (error) {
@@ -411,6 +410,7 @@ export class CaptionOutputController {
         this.liveRequest?.utteranceId === inflight.utteranceId
         && this.liveRequest.generation === inflight.generation
         && this.liveRequest.sessionId === inflight.sessionId
+        && this.liveRequest.epoch === inflight.epoch
       ) {
         this.liveRequest = undefined;
       }
@@ -487,8 +487,20 @@ export class CaptionOutputController {
       && inflight.targetLanguage === this.targetLanguage;
   }
 
-  private canAccept(sessionId: string, targetLanguage: TranslationLanguage): boolean {
-    return this.session?.id === sessionId && this.targetLanguage === targetLanguage;
+  private discardTranslations(reason: string): void {
+    this.translationEpoch += 1;
+    this.utterances.clear();
+    this.closeSession(reason);
+  }
+
+  private canAccept(
+    sessionId: string,
+    targetLanguage: TranslationLanguage,
+    epoch: number
+  ): boolean {
+    return this.translationEpoch === epoch
+      && this.session?.id === sessionId
+      && this.targetLanguage === targetLanguage;
   }
 
   private clearInflight(pending: Map<number, InflightTranslation>, inflight: InflightTranslation): void {

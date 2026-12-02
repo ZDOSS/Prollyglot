@@ -3,7 +3,7 @@ import "./styles.css";
 import { mountAppShell } from "./app-shell";
 import { desktopBridge, isTauri } from "./bridge";
 import { CaptionOutputController, supportedSourceLanguage } from "./caption-output";
-import { transcriptUpdateFromSnapshot } from "./transcript-document";
+import { TranscriptRecoveryQueue, transcriptUpdateFromSnapshot } from "./transcript-document";
 import {
   CaptionForm,
   FOLLOW_SYSTEM_DEFAULT,
@@ -806,6 +806,7 @@ function renderModelStatus(catalog: ModelCatalogStatus) {
 }
 
 let transcriptResync: Promise<void> | undefined;
+const transcriptRecovery = new TranscriptRecoveryQueue();
 
 function sessionPreviewVisible(): boolean {
   const navigation = workspaceNavigation.snapshot();
@@ -831,15 +832,24 @@ async function bindTranscriptUpdates(): Promise<void> {
 }
 
 function renderTranscript(update: TranscriptUpdate) {
+  if (transcriptRecovery.isActive()) {
+    transcriptRecovery.enqueue(update);
+    return;
+  }
   const accepted = appStore.dispatch({ type: "transcript/applied", update });
   if (accepted.transcriptGap) {
+    transcriptRecovery.begin();
+    transcriptRecovery.enqueue(update);
     if (!transcriptResync) {
       transcriptResync = transcriptSnapshot()
         .then((snapshot) => {
+          const queued = transcriptRecovery.finish();
           transcriptResync = undefined;
           renderTranscript(transcriptUpdateFromSnapshot(snapshot));
+          for (const queuedUpdate of queued) renderTranscript(queuedUpdate);
         })
         .catch((error: unknown) => {
+          transcriptRecovery.finish();
           transcriptResync = undefined;
           setCaptureNotice(error instanceof Error ? error.message : String(error), "error");
         });

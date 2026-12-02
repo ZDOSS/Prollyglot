@@ -11,22 +11,56 @@ export const TRANSCRIPT_ROW_HEIGHT = 96;
 export const TRANSCRIPT_OVERSCAN = 3;
 export const TRANSCRIPT_MAX_RENDERED_ROWS = 48;
 
+export interface TranscriptLayoutWindow {
+  start: number;
+  end: number;
+  offset: number;
+  total: number;
+}
+
+export function transcriptLayoutWindow(
+  count: number,
+  scrollTop: number,
+  viewportHeight: number,
+  heightAt: (index: number) => number = () => TRANSCRIPT_ROW_HEIGHT
+): TranscriptLayoutWindow {
+  if (count <= 0) return { start: 0, end: 0, offset: 0, total: 0 };
+  const safeScroll = Math.max(0, scrollTop);
+  let total = 0;
+  let start = 0;
+  let before = 0;
+  for (let index = 0; index < count; index += 1) {
+    const height = Math.max(1, heightAt(index));
+    if (before + height <= safeScroll) {
+      before += height;
+      start = index + 1;
+    }
+    total += height;
+  }
+  start = Math.max(0, Math.min(start, count) - TRANSCRIPT_OVERSCAN);
+  let offset = 0;
+  for (let index = 0; index < start; index += 1) offset += Math.max(1, heightAt(index));
+  const viewport = Math.max(viewportHeight, 1);
+  const limit = viewport + TRANSCRIPT_OVERSCAN * TRANSCRIPT_ROW_HEIGHT;
+  let end = start;
+  let covered = 0;
+  while (end < count && end - start < TRANSCRIPT_MAX_RENDERED_ROWS && covered < limit) {
+    covered += Math.max(1, heightAt(end));
+    end += 1;
+  }
+  if (end === start && start < count) end = start + 1;
+  return { start, end, offset, total };
+}
+
 export function transcriptRowsToPaint(
   visible: boolean,
   count: number,
   scrollTop: number,
   viewportHeight: number
 ): { start: number; end: number } {
-  if (!visible || count <= 0) return { start: 0, end: 0 };
-  const viewport = Math.max(viewportHeight, TRANSCRIPT_ROW_HEIGHT);
-  const capacity = Math.min(
-    TRANSCRIPT_MAX_RENDERED_ROWS,
-    Math.ceil(viewport / TRANSCRIPT_ROW_HEIGHT) + TRANSCRIPT_OVERSCAN * 2
-  );
-  const first = Math.max(0, Math.floor(scrollTop / TRANSCRIPT_ROW_HEIGHT) - TRANSCRIPT_OVERSCAN);
-  const start = Math.min(first, Math.max(0, count - capacity));
-  const end = Math.min(count, start + capacity);
-  return { start, end };
+  if (!visible) return { start: 0, end: 0 };
+  const window = transcriptLayoutWindow(count, scrollTop, viewportHeight);
+  return { start: window.start, end: window.end };
 }
 
 function transcriptRowKey(segment: TranscriptSegment): string {
@@ -80,6 +114,8 @@ export class TranscriptPanel {
   private readonly presentation: TranscriptPresentation;
   private readonly actions: TranscriptPanelActions;
   private readonly paintedTranscripts = new WeakMap<HTMLOListElement, TranscriptSnapshot>();
+  private readonly rowHeights = new Map<string, number>();
+  private measuring = false;
 
   constructor(
     previewContent: HTMLElement,
@@ -162,21 +198,21 @@ export class TranscriptPanel {
     frame.latest.hidden = shouldFollowLatest;
     this.paintedTranscripts.set(frame.list, transcript);
     const viewport = frame.list.clientHeight || 320;
-    const range = transcriptRowsToPaint(true, count, frame.list.scrollTop, viewport);
-    this.paintTranscriptRows(frame.list, transcript, range.start, range.end);
+    this.paintTranscriptWindow(frame.list, transcript, frame.list.scrollTop, viewport);
+    this.measureTranscriptRows(frame.list);
 
     requestAnimationFrame(() => {
       if (shouldFollowLatest) {
         this.actions.setFollowLatest(true);
         frame.list.scrollTop = frame.list.scrollHeight;
         frame.latest.hidden = true;
-        const pinned = transcriptRowsToPaint(
-          true,
-          count,
+        this.paintTranscriptWindow(
+          frame.list,
+          transcript,
           frame.list.scrollTop,
           frame.list.clientHeight || viewport
         );
-        this.paintTranscriptRows(frame.list, transcript, pinned.start, pinned.end);
+        this.measureTranscriptRows(frame.list);
       }
     });
   }
@@ -243,27 +279,67 @@ export class TranscriptPanel {
       this.actions.setFollowLatest(follow);
       latestButton.hidden = follow;
       const transcript = this.paintedTranscripts.get(list);
-      const count = transcript ? transcriptSegmentCount(transcript) : 0;
-      const range = transcriptRowsToPaint(true, count, list.scrollTop, list.clientHeight || 320);
-      if (transcript) this.paintTranscriptRows(list, transcript, range.start, range.end);
+      if (!transcript) return;
+      this.paintTranscriptWindow(list, transcript, list.scrollTop, list.clientHeight || 320);
+      this.measureTranscriptRows(list);
     }, { passive: true });
     content.append(toolbar, emptyCopy, list);
     return { summary: summaryNode, latest: latestButton, clear: clearButton, empty: emptyCopy, list };
   }
 
+  private paintTranscriptWindow(
+    list: HTMLOListElement,
+    transcript: TranscriptSnapshot,
+    scrollTop: number,
+    viewport: number
+  ): void {
+    const count = transcriptSegmentCount(transcript);
+    const layout = transcriptLayoutWindow(
+      count,
+      scrollTop,
+      viewport,
+      (index) => this.rowHeightAt(transcript, index)
+    );
+    this.paintTranscriptRows(list, transcript, layout);
+  }
+
+  private rowHeightAt(transcript: TranscriptSnapshot, index: number): number {
+    const segment = transcriptSegmentAt(transcript, index);
+    if (!segment) return TRANSCRIPT_ROW_HEIGHT;
+    return this.rowHeights.get(transcriptRowKey(segment)) ?? TRANSCRIPT_ROW_HEIGHT;
+  }
+
+  private measureTranscriptRows(list: HTMLOListElement): void {
+    if (this.measuring) return;
+    this.measuring = true;
+    requestAnimationFrame(() => {
+      this.measuring = false;
+      let changed = false;
+      for (const item of list.querySelectorAll<HTMLElement>(":scope > .transcript-segment")) {
+        const key = item.dataset.rowKey;
+        const height = item.offsetHeight;
+        if (!key || height <= 0 || this.rowHeights.get(key) === height) continue;
+        this.rowHeights.set(key, height);
+        changed = true;
+      }
+      if (!changed) return;
+      const transcript = this.paintedTranscripts.get(list);
+      if (!transcript) return;
+      this.paintTranscriptWindow(list, transcript, list.scrollTop, list.clientHeight || 320);
+    });
+  }
+
   private paintTranscriptRows(
     list: HTMLOListElement,
     transcript: TranscriptSnapshot,
-    start: number,
-    end: number
+    layout: TranscriptLayoutWindow
   ): void {
-    const count = transcriptSegmentCount(transcript);
     const spacer = list.querySelector<HTMLElement>(":scope > .transcript-spacer")
       ?? list.appendChild(document.createElement("li"));
     spacer.className = "transcript-spacer";
-    spacer.style.height = `${count * TRANSCRIPT_ROW_HEIGHT}px`;
+    spacer.style.height = `${layout.total}px`;
     const wanted = new Map<string, { segment: TranscriptSegment; index: number }>();
-    for (let index = start; index < end; index += 1) {
+    for (let index = layout.start; index < layout.end; index += 1) {
       const segment = transcriptSegmentAt(transcript, index);
       if (segment) wanted.set(transcriptRowKey(segment), { segment, index });
     }
@@ -273,7 +349,11 @@ export class TranscriptPanel {
       if (!key || !wanted.has(key)) child.remove();
       else existing.set(key, child);
     }
-    for (const [key, { segment, index }] of wanted) {
+    let top = layout.offset;
+    for (let index = layout.start; index < layout.end; index += 1) {
+      const segment = transcriptSegmentAt(transcript, index);
+      if (!segment) continue;
+      const key = transcriptRowKey(segment);
       let item = existing.get(key);
       if (!item) {
         item = this.createSegment(segment, false);
@@ -282,7 +362,8 @@ export class TranscriptPanel {
       } else {
         this.updateSegment(item, segment, false);
       }
-      item.style.top = `${index * TRANSCRIPT_ROW_HEIGHT}px`;
+      item.style.top = `${top}px`;
+      top += this.rowHeightAt(transcript, index);
     }
   }
 

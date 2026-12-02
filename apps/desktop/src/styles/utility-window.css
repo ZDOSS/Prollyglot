@@ -616,8 +616,8 @@
   position: absolute;
   right: 0;
   left: 0;
-  height: var(--transcript-row-height, 96px);
-  overflow: hidden;
+  height: auto;
+  overflow: visible;
 }
 
 .utility-dialog[data-panel="transcript"] .transcript-list {

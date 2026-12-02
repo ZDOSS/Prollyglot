@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createInitialAppState, reduceAppState } from "../src/app-store.ts";
-import { applyTranscriptUpdate } from "../src/transcript-document.ts";
+import { TranscriptRecoveryQueue, applyTranscriptUpdate } from "../src/transcript-document.ts";
 import {
   TRANSCRIPT_MAX_RENDERED_ROWS,
   transcriptRowsToPaint
@@ -24,6 +24,45 @@ function segment(utteranceId: number, text: string, isFinal: boolean): Transcrip
     isFinal
   };
 }
+
+test("gap recovery replays captions that arrive while the snapshot is in flight", () => {
+  let snapshot: TranscriptSnapshot = { revision: 9, committed: [] };
+  const missed = applyTranscriptUpdate(snapshot, {
+    kind: "partial",
+    revision: 11,
+    segment: segment(4, "latest words", false)
+  });
+  assert.equal(missed.status, "gap");
+
+  const recovery = new TranscriptRecoveryQueue();
+  recovery.begin();
+  recovery.enqueue({
+    kind: "partial",
+    revision: 11,
+    segment: segment(4, "latest words", false)
+  });
+  recovery.enqueue({
+    kind: "finalized",
+    revision: 12,
+    segment: segment(4, "latest words.", true)
+  });
+  const queued = recovery.finish();
+  const restored = applyTranscriptUpdate(snapshot, {
+    kind: "snapshot",
+    revision: 10,
+    committed: [segment(3, "earlier line.", true)]
+  });
+  assert.equal(restored.status, "applied");
+  snapshot = restored.snapshot;
+  for (const update of queued) {
+    const applied = applyTranscriptUpdate(snapshot, update);
+    assert.equal(applied.status, "applied");
+    assert.equal(applied.segmentsTouched, 1);
+    snapshot = applied.snapshot;
+  }
+  assert.equal(snapshot.committed.map((item) => item.text).join(" "), "earlier line. latest words.");
+  assert.equal(snapshot.revision, 12);
+});
 
 test("a long ASR replay keeps each update and each paint bounded", () => {
   let state = createInitialAppState();
