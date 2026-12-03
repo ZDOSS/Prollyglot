@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Caption stability harness</title>
+    <style>
+      html, body { margin: 0; background: #101518; }
+      #overlay-frame { display: block; width: 780px; height: 320px; border: 0; background: transparent; }
+      #transcript-host { height: 420px; overflow: hidden; background: #101518; }
+      #transcript-host[hidden] { display: none; }
+    </style>
+  </head>
+  <body data-stability-ready="false">
+    <iframe id="overlay-frame" title="Caption overlay" src="/overlay.html"></iframe>
+    <div id="transcript-host" hidden></div>
+    <script type="module" src="/src/stability-harness.ts"></script>
+  </body>
+</html>

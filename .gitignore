@@ -6,3 +6,6 @@ apps/desktop/src-tauri/gen/
 *.log
 .DS_Store
 Thumbs.db
+apps/desktop/test-results/
+apps/desktop/playwright-report/
+apps/desktop/blob-report/
