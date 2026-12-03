@@ -9,8 +9,14 @@ on:
 
 jobs:
   browser:
+    # The image already contains Chromium, WebKit, and their system libraries.
+    # Installing those from the Ubuntu archive on the runner has stalled until
+    # the job was cancelled. The image tag matches @playwright/test.
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    container:
+      image: mcr.microsoft.com/playwright:v1.57.0-noble
+      options: --user 1001
     defaults:
       run:
         working-directory: apps/desktop
@@ -26,7 +32,6 @@ jobs:
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
-      - run: pnpm exec playwright install --with-deps chromium webkit
       - run: pnpm test:e2e
 
   linux-desktop:
