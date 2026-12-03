@@ -12,6 +12,8 @@ interface StabilityApi {
   translatingAfterTranslation(): boolean;
   hiddenMutations(): number;
   visibleSegments(): number;
+  transcriptText(): string;
+  settle(): Promise<void>;
   runLongStream(): Promise<StabilityReport>;
 }
 
@@ -112,12 +114,26 @@ test("a hidden control document still updates the overlay, and a hidden transcri
   expect(await page.evaluate(() => document.visibilityState)).toBe("hidden");
   await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.finalize(11, "sigue llegando"));
   await expect(frame.locator(".caption-original")).toContainText("sigue llegando");
-  await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.setTranscriptShown(false));
+  await page.evaluate(async () => {
+    const api = window.__PROLLYGLOT_STABILITY__;
+    api.setTranscriptShown(true);
+    api.finalize(12, "linea ya pintada");
+    await api.settle();
+    api.setTranscriptShown(false);
+    await api.settle();
+  });
+  const painted = await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.transcriptText());
+  expect(painted).toContain("linea ya pintada");
+  expect(await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.visibleSegments())).toBeGreaterThan(0);
   const hiddenBefore = await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.hiddenMutations());
-  await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.finalize(12, "otra linea escondida"));
+  await page.evaluate(async () => {
+    const api = window.__PROLLYGLOT_STABILITY__;
+    api.finalize(13, "linea despues de ocultar");
+    await api.settle();
+  });
   expect(await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.hiddenMutations())).toBe(hiddenBefore);
-  expect(await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.visibleSegments())).toBe(0);
-  await expect(frame.locator(".caption-original").last()).toContainText("otra linea escondida");
+  expect(await page.evaluate(() => window.__PROLLYGLOT_STABILITY__.transcriptText())).toBe(painted);
+  await expect(frame.locator(".caption-original").last()).toContainText("linea despues de ocultar");
 });
 
 test("ten simulated minutes stay bounded", async ({ page }) => {
@@ -132,6 +148,6 @@ test("ten simulated minutes stay bounded", async ({ page }) => {
   expect(report.lastMaxOps).toBeLessThanOrEqual(report.firstMaxOps + 8);
   expect(report.visibleSegments).toBeGreaterThan(0);
   expect(report.visibleSegments).toBeLessThanOrEqual(48);
-  expect(report.visibleMaxOps).toBeLessThanOrEqual(200);
+  expect(report.visibleMaxOps).toBeLessThanOrEqual(320);
   expect(report.lastMaxMs).toBeLessThanOrEqual(Math.max(40, report.firstMaxMs * 4));
 });

@@ -61,6 +61,8 @@ interface StabilityApi {
   translatingAfterTranslation(): boolean;
   hiddenMutations(): number;
   visibleSegments(): number;
+  transcriptText(): string;
+  settle(): Promise<void>;
   runLongStream(): Promise<StabilityReport>;
 }
 
@@ -262,6 +264,14 @@ async function boot(): Promise<void> {
     noteOverlay();
   };
 
+  const settleFrames = async (): Promise<void> => {
+    await Promise.resolve();
+    await Promise.resolve();
+    for (let frame = 0; frame < 3; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    }
+  };
+
   const measure = async (run: () => void): Promise<{ ops: number; ms: number }> => {
     let ops = 0;
     const observer = new MutationObserver((records) => {
@@ -281,8 +291,7 @@ async function boot(): Promise<void> {
     });
     const started = performance.now();
     run();
-    await Promise.resolve();
-    await Promise.resolve();
+    await settleFrames();
     observer.disconnect();
     noteOverlay();
     return { ops, ms: performance.now() - started };
@@ -339,6 +348,10 @@ async function boot(): Promise<void> {
     translatingAfterTranslation: () => translatingAfterTranslation,
     hiddenMutations: () => hiddenMutations,
     visibleSegments: () => transcriptHost.querySelectorAll(".transcript-segment").length,
+    transcriptText: () => [...transcriptHost.querySelectorAll(".transcript-segment")]
+      .map((row) => row.textContent ?? "")
+      .join("\n"),
+    settle: () => settleFrames(),
     async runLongStream() {
       translator.auto = true;
       const samples: UpdateSample[] = [];
