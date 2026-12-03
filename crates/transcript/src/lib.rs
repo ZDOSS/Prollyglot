@@ -24,12 +24,42 @@ pub struct TranscriptSnapshot {
     pub committed: Vec<TranscriptSegment>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TranscriptMutation {
-    Unchanged,
-    ProvisionalChanged,
-    SegmentCommitted,
-    Cleared,
+/// A bounded transcript change. Live captions emit one partial or one
+/// finalized segment. Full snapshots are for bootstrap, clear, and recovery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TranscriptUpdate {
+    Snapshot {
+        revision: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provisional: Option<TranscriptSegment>,
+        committed: Vec<TranscriptSegment>,
+    },
+    Partial {
+        revision: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        segment: Option<TranscriptSegment>,
+    },
+    Finalized {
+        revision: u64,
+        segment: TranscriptSegment,
+    },
+}
+
+impl TranscriptUpdate {
+    /// How many segments this event carries. Live partials and finals stay at
+    /// one so playback length cannot inflate each update.
+    pub fn transmitted_segments(&self) -> usize {
+        match self {
+            Self::Snapshot {
+                committed,
+                provisional,
+                ..
+            } => committed.len() + usize::from(provisional.is_some()),
+            Self::Partial { segment, .. } => usize::from(segment.is_some()),
+            Self::Finalized { .. } => 1,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -89,54 +119,58 @@ impl TranscriptStore {
         &self.snapshot
     }
 
-    pub fn apply(&mut self, event: SpeechEvent) -> TranscriptMutation {
+    pub fn apply(&mut self, event: SpeechEvent) -> Option<TranscriptUpdate> {
         match event {
             SpeechEvent::Partial(hypothesis) => self.apply_partial(hypothesis),
             SpeechEvent::Final(hypothesis) => self.apply_final(hypothesis),
         }
     }
 
-    pub fn clear(&mut self) -> TranscriptMutation {
+    pub fn clear(&mut self) -> Option<TranscriptUpdate> {
         if self.snapshot.provisional.is_none()
             && self.snapshot.committed.is_empty()
             && self.finalized_utterances.is_empty()
         {
-            return TranscriptMutation::Unchanged;
+            return None;
         }
         self.snapshot.provisional = None;
         self.snapshot.committed.clear();
         self.finalized_utterances.clear();
         self.bump_revision();
-        TranscriptMutation::Cleared
+        Some(self.snapshot_update())
     }
 
     /// Removes only the replaceable hypothesis when its source audio became
     /// discontinuous. Already committed transcript segments remain intact.
-    pub fn discard_provisional(&mut self) -> TranscriptMutation {
-        if self.snapshot.provisional.take().is_none() {
-            return TranscriptMutation::Unchanged;
-        }
+    pub fn discard_provisional(&mut self) -> Option<TranscriptUpdate> {
+        self.snapshot.provisional.take()?;
         self.bump_revision();
-        TranscriptMutation::ProvisionalChanged
+        Some(TranscriptUpdate::Partial {
+            revision: self.snapshot.revision,
+            segment: None,
+        })
     }
 
-    fn apply_partial(&mut self, hypothesis: SpeechHypothesis) -> TranscriptMutation {
+    fn apply_partial(&mut self, hypothesis: SpeechHypothesis) -> Option<TranscriptUpdate> {
         if self.finalized_utterances.contains(&hypothesis.utterance_id) {
-            return TranscriptMutation::Unchanged;
+            return None;
         }
         let next = segment(hypothesis, false);
         let next = (!next.text.is_empty()).then_some(next);
         if self.snapshot.provisional == next {
-            return TranscriptMutation::Unchanged;
+            return None;
         }
         self.snapshot.provisional = next;
         self.bump_revision();
-        TranscriptMutation::ProvisionalChanged
+        Some(TranscriptUpdate::Partial {
+            revision: self.snapshot.revision,
+            segment: self.snapshot.provisional.clone(),
+        })
     }
 
-    fn apply_final(&mut self, hypothesis: SpeechHypothesis) -> TranscriptMutation {
+    fn apply_final(&mut self, hypothesis: SpeechHypothesis) -> Option<TranscriptUpdate> {
         if !self.finalized_utterances.insert(hypothesis.utterance_id) {
-            return TranscriptMutation::Unchanged;
+            return None;
         }
 
         if self
@@ -151,11 +185,25 @@ impl TranscriptStore {
         let final_segment = segment(hypothesis, true);
         if final_segment.text.is_empty() {
             self.bump_revision();
-            return TranscriptMutation::ProvisionalChanged;
+            return Some(TranscriptUpdate::Partial {
+                revision: self.snapshot.revision,
+                segment: None,
+            });
         }
-        self.snapshot.committed.push(final_segment);
+        self.snapshot.committed.push(final_segment.clone());
         self.bump_revision();
-        TranscriptMutation::SegmentCommitted
+        Some(TranscriptUpdate::Finalized {
+            revision: self.snapshot.revision,
+            segment: final_segment,
+        })
+    }
+
+    fn snapshot_update(&self) -> TranscriptUpdate {
+        TranscriptUpdate::Snapshot {
+            revision: self.snapshot.revision,
+            provisional: self.snapshot.provisional.clone(),
+            committed: self.snapshot.committed.clone(),
+        }
     }
 
     fn bump_revision(&mut self) {
@@ -210,17 +258,17 @@ mod tests {
     fn final_text_is_committed_once_and_never_churns() {
         let mut store = TranscriptStore::default();
         store.apply(SpeechEvent::Partial(hypothesis(7, "we are", 200)));
-        assert_eq!(
+        assert!(matches!(
             store.apply(SpeechEvent::Final(hypothesis(7, "we are live", 300))),
-            TranscriptMutation::SegmentCommitted
-        );
+            Some(TranscriptUpdate::Finalized { .. })
+        ));
         assert_eq!(
             store.apply(SpeechEvent::Final(hypothesis(7, "changed", 400))),
-            TranscriptMutation::Unchanged
+            None
         );
         assert_eq!(
             store.apply(SpeechEvent::Partial(hypothesis(7, "changed again", 500))),
-            TranscriptMutation::Unchanged
+            None
         );
 
         assert!(store.snapshot().provisional.is_none());
@@ -254,10 +302,10 @@ mod tests {
         store.apply(SpeechEvent::Final(hypothesis(1, "finished", 200)));
         store.apply(SpeechEvent::Partial(hypothesis(2, "unfinished", 300)));
 
-        assert_eq!(
+        assert!(matches!(
             store.discard_provisional(),
-            TranscriptMutation::ProvisionalChanged
-        );
+            Some(TranscriptUpdate::Partial { segment: None, .. })
+        ));
         assert!(store.snapshot().provisional.is_none());
         assert_eq!(store.snapshot().committed.len(), 1);
         assert_eq!(store.snapshot().committed[0].text, "finished");
@@ -268,11 +316,14 @@ mod tests {
         let mut store = TranscriptStore::default();
         store.apply(SpeechEvent::Final(hypothesis(0, "", 200)));
 
-        assert_eq!(store.clear(), TranscriptMutation::Cleared);
-        assert_eq!(
+        assert!(matches!(
+            store.clear(),
+            Some(TranscriptUpdate::Snapshot { .. })
+        ));
+        assert!(matches!(
             store.apply(SpeechEvent::Final(hypothesis(0, "new session", 300))),
-            TranscriptMutation::SegmentCommitted
-        );
+            Some(TranscriptUpdate::Finalized { .. })
+        ));
         assert_eq!(store.snapshot().committed[0].text, "new session");
     }
 
@@ -345,5 +396,52 @@ mod tests {
             vec!["New caption"]
         );
         assert!(recent_caption_lines(&snapshot, 0, 2_000_000).is_empty());
+    }
+
+    #[test]
+    fn long_asr_replay_keeps_each_live_update_bounded() {
+        let mut store = TranscriptStore::default();
+        let mut max_transmitted = 0_usize;
+        for utterance_id in 0..4_000u64 {
+            let partial = store
+                .apply(SpeechEvent::Partial(hypothesis(
+                    utterance_id,
+                    "partial wording",
+                    200 + utterance_id,
+                )))
+                .expect("partial changes the hypothesis");
+            max_transmitted = max_transmitted.max(partial.transmitted_segments());
+            let corrected = store
+                .apply(SpeechEvent::Partial(hypothesis(
+                    utterance_id,
+                    "corrected wording",
+                    260 + utterance_id,
+                )))
+                .expect("a correction replaces the same hypothesis");
+            max_transmitted = max_transmitted.max(corrected.transmitted_segments());
+            let finalized = store
+                .apply(SpeechEvent::Final(hypothesis(
+                    utterance_id,
+                    "corrected wording.",
+                    300 + utterance_id,
+                )))
+                .expect("final appends one segment");
+            max_transmitted = max_transmitted.max(finalized.transmitted_segments());
+            assert!(matches!(finalized, TranscriptUpdate::Finalized { .. }));
+        }
+
+        assert!(max_transmitted <= 1);
+        assert_eq!(store.snapshot().committed.len(), 4_000);
+        assert_eq!(
+            store
+                .snapshot()
+                .committed
+                .last()
+                .map(|segment| segment.text.as_str()),
+            Some("corrected wording.")
+        );
+        let cleared = store.clear().expect("clear publishes one snapshot");
+        assert_eq!(cleared.transmitted_segments(), 0);
+        assert!(store.snapshot().committed.is_empty());
     }
 }

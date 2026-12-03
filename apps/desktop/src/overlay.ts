@@ -3,12 +3,16 @@ import "./styles.css";
 import { listen } from "@tauri-apps/api/event";
 
 import { desktopBridge, isTauri } from "./bridge";
-import { languageLabel } from "./language-catalog";
+import {
+  captionRowViews,
+  diffCaptionRows,
+  selectCaptionViews,
+  type CaptionRowView
+} from "./caption-rows";
 import { PresentationCursor, captionDisplayState } from "./presentation-state";
 import {
   DEFAULT_OVERLAY_SETTINGS,
   RUNTIME_EVENTS,
-  type CaptionPresentationEntry,
   type CaptionPresentationFrame,
   type OverlaySettings
 } from "./types";
@@ -34,6 +38,9 @@ const cursor = new PresentationCursor<CaptionPresentationFrame>();
 let frame: CaptionPresentationFrame | undefined;
 let overlaySettings: OverlaySettings = { ...DEFAULT_OVERLAY_SETTINGS };
 let visibilityTimer: number | undefined;
+let renderedRows: CaptionRowView[] = [];
+let fullRows: CaptionRowView[] = [];
+let fittedKeys: string[] | undefined;
 
 declare global {
   interface Window {
@@ -51,19 +58,42 @@ function captionLine(text: string, className: string, language: string): HTMLEle
   return line;
 }
 
-function translationStatus(entry: CaptionPresentationEntry): string {
-  const target = frame?.targetLanguage ? languageLabel(frame.targetLanguage) : "Translation";
-  if (!entry.isFinal) return `${target} is catching up…`;
-  if (entry.translationPending) return "Translating…";
-  return `${target} unavailable`;
-}
+function syncRow(group: HTMLElement, view: CaptionRowView): void {
+  group.dataset.captionKey = view.key;
+  group.dataset.historyDepth = String(view.historyDepth);
+  group.classList.toggle("caption-history", view.historyDepth > 0);
+  group.classList.remove("translation-waiting", "translation-pending", "translation-unavailable");
+  if (view.stateClass) group.classList.add(view.stateClass);
 
-function markTranslationState(group: HTMLElement, entry: CaptionPresentationEntry): void {
-  group.classList.add(
-    !entry.isFinal
-      ? "translation-waiting"
-      : entry.translationPending ? "translation-pending" : "translation-unavailable"
-  );
+  const sourceLanguage = view.sourceLanguage === "auto" ? "" : view.sourceLanguage;
+  let original = group.querySelector<HTMLElement>(":scope > .caption-original");
+  if (view.showOriginal) {
+    if (!original) {
+      original = captionLine(view.original, "caption-line caption-original", sourceLanguage);
+      group.prepend(original);
+    }
+    original.lang = sourceLanguage;
+    if (original.textContent !== view.original) original.textContent = view.original;
+    original.classList.toggle("caption-fallback", view.originalFallback);
+  } else {
+    original?.remove();
+  }
+
+  let translation = group.querySelector<HTMLElement>(":scope > .caption-translation");
+  if (view.reserveTranslation) {
+    const className = view.translationIsStatus
+      ? "caption-line caption-translation caption-translation-status"
+      : "caption-line caption-translation";
+    if (!translation) {
+      translation = captionLine(view.translationText, className, view.translationLanguage);
+      group.append(translation);
+    }
+    translation.className = className;
+    translation.lang = view.translationLanguage;
+    if (translation.textContent !== view.translationText) translation.textContent = view.translationText;
+  } else {
+    translation?.remove();
+  }
 }
 
 function fitHistoryWithoutClipping(): void {
@@ -85,68 +115,41 @@ function fitHistoryWithoutClipping(): void {
     entry.dataset.historyDepth = String(historyDepth);
     entry.classList.toggle("caption-history", historyDepth > 0);
   });
+  fittedKeys = remaining.map((entry) => entry.dataset.captionKey ?? "");
+  const allowed = new Set(fittedKeys);
+  renderedRows = renderedRows.filter((row) => allowed.has(row.key));
 }
 
-function renderCaption(): void {
-  const output = frame;
-  const mode = output?.mode ?? "original";
+function renderCaption(forceMeasure = false): boolean {
+  const mode = frame?.mode ?? "original";
   captionText.dataset.mode = mode;
-  const visibleEntries = (output?.entries ?? []).slice(-overlaySettings.maximumLines);
-  const rendered = visibleEntries.map((entry, index) => {
-    const group = document.createElement("span");
+  const nextFull = captionRowViews(frame, overlaySettings.maximumLines);
+  const selected = selectCaptionViews(fullRows, nextFull, fittedKeys, forceMeasure);
+  fullRows = nextFull;
+  const views = selected.views;
+  if (!selected.retainFit) fittedKeys = undefined;
+  const diff = diffCaptionRows(renderedRows, views);
+  const existing = new Map<string, HTMLElement>();
+  for (const child of captionText.querySelectorAll<HTMLElement>(":scope > .caption-entry")) {
+    const key = child.dataset.captionKey;
+    if (key) existing.set(key, child);
+  }
+  const nextNodes: HTMLElement[] = [];
+  for (const view of views) {
+    const group = existing.get(view.key) ?? document.createElement("span");
     group.className = "caption-entry";
-    const historyDepth = visibleEntries.length - index - 1;
-    group.dataset.historyDepth = String(historyDepth);
-    if (historyDepth > 0) group.classList.add("caption-history");
-    if (mode === "original") {
-      group.append(captionLine(
-        entry.original,
-        "caption-line caption-original",
-        entry.sourceLanguage === "auto" ? "" : entry.sourceLanguage
-      ));
-    } else if (mode === "translated" && entry.translation) {
-      group.append(captionLine(
-        entry.translation,
-        "caption-line caption-translation",
-        output?.targetLanguage ?? ""
-      ));
-    } else if (mode === "translated") {
-      markTranslationState(group, entry);
-      group.append(captionLine(
-        entry.original,
-        "caption-line caption-original caption-fallback",
-        entry.sourceLanguage === "auto" ? "" : entry.sourceLanguage
-      ));
-      group.append(captionLine(
-        translationStatus(entry),
-        "caption-line caption-translation caption-translation-status",
-        output?.targetLanguage ?? ""
-      ));
-    } else {
-      group.append(captionLine(
-        entry.original,
-        "caption-line caption-original",
-        entry.sourceLanguage === "auto" ? "" : entry.sourceLanguage
-      ));
-      if (entry.translation) {
-        group.append(captionLine(
-          entry.translation,
-          "caption-line caption-translation",
-          output?.targetLanguage ?? ""
-        ));
-      } else {
-        markTranslationState(group, entry);
-        group.append(captionLine(
-          translationStatus(entry),
-          "caption-line caption-translation caption-translation-status",
-          output?.targetLanguage ?? ""
-        ));
-      }
-    }
-    return group;
+    syncRow(group, view);
+    nextNodes.push(group);
+    existing.delete(view.key);
+  }
+  for (const leftover of existing.values()) leftover.remove();
+  nextNodes.forEach((node, index) => {
+    if (captionText.children[index] !== node) captionText.insertBefore(node, captionText.children[index] ?? null);
   });
-  captionText.replaceChildren(...rendered);
-  if (!surface.hidden) fitHistoryWithoutClipping();
+  renderedRows = views;
+  if (surface.hidden || (!forceMeasure && !diff.measureLayout)) return false;
+  fitHistoryWithoutClipping();
+  return true;
 }
 
 function cancelVisibilityTimer(): void {
@@ -154,7 +157,7 @@ function cancelVisibilityTimer(): void {
   visibilityTimer = undefined;
 }
 
-function applyVisibility(nowMs = Date.now()): void {
+function applyVisibility(nowMs = Date.now(), alreadyMeasured = false): void {
   cancelVisibilityTimer();
   const state = frame
     ? captionDisplayState(
@@ -165,8 +168,9 @@ function applyVisibility(nowMs = Date.now()): void {
       )
     : { phase: "hidden" as const };
   surface.classList.toggle("caption-fading", state.phase === "fading");
+  const wasHidden = surface.hidden;
   surface.hidden = state.phase === "hidden" || captionText.childElementCount === 0;
-  if (!surface.hidden) fitHistoryWithoutClipping();
+  if (!alreadyMeasured && wasHidden && !surface.hidden) fitHistoryWithoutClipping();
   if ("nextAtMs" in state && state.nextAtMs !== undefined) {
     visibilityTimer = window.setTimeout(
       () => applyVisibility(),
@@ -178,8 +182,8 @@ function applyVisibility(nowMs = Date.now()): void {
 function handlePresentation(next: CaptionPresentationFrame): void {
   if (!cursor.accept(next)) return;
   frame = structuredClone(next);
-  renderCaption();
-  applyVisibility();
+  const measured = renderCaption();
+  applyVisibility(Date.now(), measured);
 }
 
 function applySettings(settings: OverlaySettings): void {
@@ -195,8 +199,8 @@ function applySettings(settings: OverlaySettings): void {
   surface.dataset.clickThrough = String(settings.clickThrough);
   surface.dataset.bilingualLayout = settings.bilingualLayout;
   requireElement<HTMLElement>("#overlay-app").dataset.position = settings.position;
-  renderCaption();
-  applyVisibility();
+  const measured = renderCaption(true);
+  applyVisibility(Date.now(), measured);
 }
 
 applySettings({ ...DEFAULT_OVERLAY_SETTINGS });

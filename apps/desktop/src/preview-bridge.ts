@@ -18,6 +18,7 @@ import type {
   ModelCatalogStatus,
   RuntimeSnapshot,
   TranscriptSnapshot,
+  TranscriptUpdate,
   VisualModelCatalogStatus,
   VisualPresentationFrame,
   VisualStatus,
@@ -73,7 +74,7 @@ export function createPreviewBridge(): PreviewDesktopBridge {
   const configurationListeners = new Set<(snapshot: ConfigurationSnapshot) => void>();
   const captureListeners = new Set<(status: CaptureStatus) => void>();
   const modelListeners = new Set<(status: ModelCatalogStatus) => void>();
-  const transcriptListeners = new Set<(snapshot: TranscriptSnapshot) => void>();
+  const transcriptListeners = new Set<(update: TranscriptUpdate) => void>();
   const visualStatusListeners = new Set<(status: VisualStatus) => void>();
   const visualModelListeners = new Set<(status: VisualModelCatalogStatus) => void>();
   const visualTextListeners = new Set<(update: VisualTextUpdate) => void>();
@@ -97,7 +98,13 @@ export function createPreviewBridge(): PreviewDesktopBridge {
     for (const listener of modelListeners) listener(structuredClone(speechCatalog));
   };
   const publishTranscript = () => {
-    for (const listener of transcriptListeners) listener(structuredClone(transcript));
+    const update: TranscriptUpdate = {
+      kind: "snapshot",
+      revision: transcript.revision,
+      provisional: transcript.provisional,
+      committed: transcript.committed
+    };
+    for (const listener of transcriptListeners) listener(structuredClone(update));
   };
   const publishVisualStatus = () => {
     for (const listener of visualStatusListeners) listener(structuredClone(visualStatus));

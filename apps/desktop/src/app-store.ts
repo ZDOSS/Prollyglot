@@ -4,6 +4,7 @@ import {
   type RuntimeCursor,
   type RuntimeReduction
 } from "./runtime-state.ts";
+import { applyTranscriptUpdate } from "./transcript-document.ts";
 import type {
   ConfigurationSnapshot,
   CaptionOutputMode,
@@ -13,6 +14,7 @@ import type {
   RuntimeSnapshot,
   SourceSnapshot,
   TranscriptSnapshot,
+  TranscriptUpdate,
   TranslationCatalogStatus,
   VisualCaptureCapabilities,
   VisualModelCatalogStatus,
@@ -137,6 +139,7 @@ export type AppAction =
   | { type: "capture/status"; status: CaptureStatus }
   | { type: "speech/catalog"; catalog: ModelCatalogStatus }
   | { type: "transcript/received"; transcript: TranscriptSnapshot }
+  | { type: "transcript/applied"; update: TranscriptUpdate }
   | { type: "translation/catalog"; catalog: TranslationCatalogStatus }
   | { type: "visual/capabilities"; capabilities: VisualCaptureCapabilities }
   | { type: "visual/sources"; snapshot: VisualSourceSnapshot }
@@ -154,6 +157,7 @@ export type AppAction =
 export interface AppDispatchResult {
   changed: boolean;
   runtime?: RuntimeReduction;
+  transcriptGap?: boolean;
 }
 
 export type AppStoreListener = (
@@ -183,17 +187,18 @@ export class AppStore {
     const previous = this.state;
     const reduced = reduceAppState(previous, action);
     if (reduced.state === previous) {
-      return { changed: false, runtime: reduced.runtime };
+      return { changed: false, runtime: reduced.runtime, transcriptGap: reduced.transcriptGap };
     }
     this.state = reduced.state;
     for (const listener of this.listeners) listener(this.state, previous, action);
-    return { changed: true, runtime: reduced.runtime };
+    return { changed: true, runtime: reduced.runtime, transcriptGap: reduced.transcriptGap };
   }
 }
 
 interface AppReduction {
   state: AppState;
   runtime?: RuntimeReduction;
+  transcriptGap?: boolean;
 }
 
 export function reduceAppState(state: AppState, action: AppAction): AppReduction {
@@ -252,8 +257,14 @@ export function reduceAppState(state: AppState, action: AppAction): AppReduction
     case "speech/catalog":
       return { state: { ...state, speechModels: structuredClone(action.catalog) } };
     case "transcript/received":
-      if (action.transcript.revision < state.transcript.revision) return { state };
-      return { state: { ...state, transcript: structuredClone(action.transcript) } };
+      return reduceTranscript(state, {
+        kind: "snapshot",
+        revision: action.transcript.revision,
+        provisional: action.transcript.provisional,
+        committed: action.transcript.committed
+      });
+    case "transcript/applied":
+      return reduceTranscript(state, action.update);
     case "translation/catalog":
       return { state: { ...state, translations: structuredClone(action.catalog) } };
     case "visual/capabilities":
@@ -322,6 +333,13 @@ export function reduceAppState(state: AppState, action: AppAction): AppReduction
       if (state.transcriptFollowLatest === action.follow) return { state };
       return { state: { ...state, transcriptFollowLatest: action.follow } };
   }
+}
+
+function reduceTranscript(state: AppState, update: TranscriptUpdate): AppReduction {
+  const applied = applyTranscriptUpdate(state.transcript, update);
+  if (applied.status === "gap") return { state, transcriptGap: true };
+  if (applied.status !== "applied" || applied.snapshot === state.transcript) return { state };
+  return { state: { ...state, transcript: applied.snapshot } };
 }
 
 function cloneNotice(notice: AppNotice | undefined): AppNotice | undefined {

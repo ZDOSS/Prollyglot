@@ -1,7 +1,8 @@
 import {
   SPOKEN_LANGUAGES,
   type TranslationLanguage
-} from "./language-catalog";
+} from "./language-catalog.ts";
+import type { TranslationCatalogStatus, TranslationModelStatus } from "./types";
 
 export interface TranslationArtifact {
   path: string;
@@ -221,6 +222,18 @@ export function translationModelsForRoute(
     model.sourceLanguages.includes(sourceLanguage)
     && model.targetLanguages.includes(targetLanguage)
   );
+}
+
+export function translationStatusForRoute(
+  catalog: TranslationCatalogStatus,
+  sourceLanguage: TranslationLanguage,
+  targetLanguage: TranslationLanguage
+): TranslationModelStatus | undefined {
+  const candidates = translationModelsForRoute(sourceLanguage, targetLanguage);
+  const statuses = candidates
+    .map((candidate) => catalog.models.find(({ modelId }) => modelId === candidate.modelId))
+    .filter((status): status is TranslationModelStatus => status !== undefined);
+  return statuses.find(({ phase }) => phase === "ready" || phase === "loading") ?? statuses[0];
 }
 
 export function translationArtifactUrl(

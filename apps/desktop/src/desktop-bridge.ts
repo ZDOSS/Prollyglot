@@ -12,6 +12,7 @@ import type {
   ReportInferenceResourceCommand,
   SourceSnapshot,
   TranscriptSnapshot,
+  TranscriptUpdate,
   TranslationStorageCatalog,
   VisualCaptureCapabilities,
   VisualCaptureSelection,
@@ -68,7 +69,7 @@ export interface DesktopBridge {
 
   transcriptSnapshot(): Promise<TranscriptSnapshot>;
   clearTranscript(): Promise<void>;
-  onTranscriptUpdate(callback: (snapshot: TranscriptSnapshot) => void): Promise<Unsubscribe>;
+  onTranscriptUpdate(callback: (update: TranscriptUpdate) => void): Promise<Unsubscribe>;
 
   visualCapabilities(): Promise<VisualCaptureCapabilities>;
   visualSourceSnapshot(): Promise<VisualSourceSnapshot>;

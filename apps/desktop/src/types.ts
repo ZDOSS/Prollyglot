@@ -44,6 +44,29 @@ export interface TranscriptSnapshot {
   committed: TranscriptSegment[];
 }
 
+/**
+ * Live transcript IPC. Partials replace one hypothesis and finalized events
+ * append one segment. Snapshots are reserved for bootstrap, clear, and gap
+ * recovery so a long session does not resend its scrollback on every word.
+ */
+export type TranscriptUpdate =
+  | {
+      kind: "snapshot";
+      revision: number;
+      provisional?: TranscriptSegment;
+      committed: TranscriptSegment[];
+    }
+  | {
+      kind: "partial";
+      revision: number;
+      segment?: TranscriptSegment;
+    }
+  | {
+      kind: "finalized";
+      revision: number;
+      segment: TranscriptSegment;
+    };
+
 export type TranslationPhase =
   | "checking"
   | "notInstalled"

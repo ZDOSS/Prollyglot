@@ -594,11 +594,10 @@
 }
 
 .transcript-list {
-  display: grid;
+  display: block;
+  position: relative;
   min-height: 0;
   max-height: 310px;
-  align-content: start;
-  gap: var(--space-3);
   margin: var(--space-4) 0 0;
   padding: 0;
   overflow-y: auto;
@@ -606,6 +605,19 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--color-border-strong) transparent;
+}
+
+.transcript-spacer {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.transcript-list > .transcript-segment {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: auto;
+  overflow: visible;
 }
 
 .utility-dialog[data-panel="transcript"] .transcript-list {

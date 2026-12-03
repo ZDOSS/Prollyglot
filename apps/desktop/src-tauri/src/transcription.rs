@@ -7,7 +7,7 @@ use prollyglot_asr_sherpa::SherpaOnlineEngine;
 use prollyglot_audio_pipeline::{AudioPipeline, AudioPipelineConfig, SpeechChunkRouter};
 use prollyglot_core::AudioFrame;
 use prollyglot_model_manager::{ModelManager, speech_manifest};
-use prollyglot_transcript::{TranscriptMutation, TranscriptStore};
+use prollyglot_transcript::{TranscriptStore, TranscriptUpdate};
 use tauri::{AppHandle, Emitter};
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -121,16 +121,8 @@ fn run_inner(
 }
 
 fn discard_provisional(app: &AppHandle, transcript: &Arc<Mutex<TranscriptStore>>) {
-    let mut store = transcript.lock();
-    let mutation = store.discard_provisional();
-    let snapshot = (mutation != TranscriptMutation::Unchanged).then(|| store.snapshot().clone());
-    drop(store);
-
-    if let Some(snapshot) = snapshot
-        && let Err(error) = app.emit("transcript-update", snapshot)
-    {
-        tracing::warn!(%error, "could not emit discarded provisional transcript");
-    }
+    let update = transcript.lock().discard_provisional();
+    publish_transcript(app, update);
 }
 
 fn update_transcript(
@@ -139,15 +131,15 @@ fn update_transcript(
     events: Vec<SpeechEvent>,
 ) {
     for event in events {
-        let mut store = transcript.lock();
-        if store.apply(event) == TranscriptMutation::Unchanged {
-            continue;
-        }
-        let snapshot = store.snapshot().clone();
-        drop(store);
+        let update = transcript.lock().apply(event);
+        publish_transcript(app, update);
+    }
+}
 
-        if let Err(error) = app.emit("transcript-update", snapshot) {
-            tracing::warn!(%error, "could not emit transcript update");
-        }
+fn publish_transcript(app: &AppHandle, update: Option<TranscriptUpdate>) {
+    if let Some(update) = update
+        && let Err(error) = app.emit("transcript-update", &update)
+    {
+        tracing::warn!(%error, "could not emit transcript update");
     }
 }

@@ -1,7 +1,7 @@
 import {
   TRANSLATION_MODELS,
   translationModelById,
-  translationModelsForRoute
+  translationStatusForRoute
 } from "./translation-catalog";
 import { desktopBridge } from "./bridge";
 import type { DesktopBridge } from "./desktop-bridge";
@@ -51,17 +51,7 @@ export interface SessionTranslationRequest {
   onStarted?: () => void;
 }
 
-export function translationStatusForRoute(
-  catalog: TranslationCatalogStatus,
-  sourceLanguage: TranslationLanguage,
-  targetLanguage: TranslationLanguage
-): TranslationModelStatus | undefined {
-  const candidates = translationModelsForRoute(sourceLanguage, targetLanguage);
-  const statuses = candidates
-    .map((candidate) => catalog.models.find(({ modelId }) => modelId === candidate.modelId))
-    .filter((status): status is TranslationModelStatus => status !== undefined);
-  return statuses.find(({ phase }) => phase === "ready" || phase === "loading") ?? statuses[0];
-}
+export { translationStatusForRoute };
 
 export class TranslationSession {
   private closed = false;

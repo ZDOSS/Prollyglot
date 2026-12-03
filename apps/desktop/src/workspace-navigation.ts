@@ -21,6 +21,16 @@ export function initialWorkspaceNavigation(viewMode: AppViewMode): WorkspaceNavi
   };
 }
 
+export function transcriptViewIsShown(
+  state: WorkspaceNavigationState,
+  dialogOpen: boolean
+): boolean {
+  if (state.viewMode === "full" && state.destination === "transcript") return true;
+  return state.viewMode === "compact"
+    && dialogOpen
+    && state.compactPanel === "transcript";
+}
+
 export function reduceWorkspaceNavigation(
   state: WorkspaceNavigationState,
   event: WorkspaceNavigationEvent
@@ -163,10 +173,10 @@ export class WorkspaceNavigation {
     if (this.state.viewMode === "full") {
       this.closeDialogSilently();
       this.applyPages(destination);
-      if (destination !== "captions" && !previousMounted) {
+      if (destination !== "captions" && (!previousMounted || destination === "transcript")) {
         this.actions.renderPanel(destination, this.requireContent(destination), {
-          firstMount: true,
-          forceLatest: destination === "transcript"
+          firstMount: !previousMounted,
+          forceLatest: destination === "transcript" && !previousMounted
         });
       }
       if (options.moveFocus !== false) this.restoreFocus(destination);
@@ -217,6 +227,10 @@ export class WorkspaceNavigation {
 
   isVisible(panel: WorkspacePanel): boolean {
     return this.state.destination === panel;
+  }
+
+  isTranscriptShown(): boolean {
+    return transcriptViewIsShown(this.state, this.elements.dialog.open);
   }
 
   private openCompactPanel(panel: WorkspacePanel, opener?: HTMLElement): void {

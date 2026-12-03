@@ -1,0 +1,61 @@
+# Browser replay replaces the manual caption checklist on pull requests.
+# Native Linux and Windows builds stay manually dispatched. AGENTS.md treats
+# hosted minutes as a release resource and forbids per-commit native matrices.
+name: Caption stability
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  browser:
+    # The image already contains Chromium, WebKit, and their system libraries.
+    # Installing those from the Ubuntu archive on the runner has stalled until
+    # the job was cancelled. The image tag matches @playwright/test.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: mcr.microsoft.com/playwright:v1.57.0-noble
+      options: --user 1001
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm test:e2e
+
+  linux-desktop:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - name: Install WebKitGTK and PipeWire headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libpipewire-0.3-dev \
+            libspa-0.2-dev pkg-config xvfb
+      - name: Test the desktop crate headlessly
+        run: xvfb-run --auto-servernum cargo test --locked -p prollyglot-desktop --lib
+
+  windows-desktop:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - name: Cross-check the Windows desktop crate
+        run: cargo check --locked -p prollyglot-desktop --lib --tests

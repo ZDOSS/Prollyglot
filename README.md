@@ -11,7 +11,7 @@ Prollyglot is a free and open-source desktop utility that captures audio from a 
 > [!IMPORTANT]
 > Prollyglot is in active pre-release development. There is not yet a supported binary release. Windows 11 is the primary target; real-media, hardware, and release acceptance remain in progress. Version 0.6.0 includes an experimental Ubuntu 26.04 LTS port with PipeWire audio capture, portal screen translation with drawn regions and conditional X11/XWayland anchors, experimental GPU-buffer import, and native `.deb` packaging.
 >
-> Current pre-release: **0.6.0**. See the [changelog](CHANGELOG.md) and
+> Current pre-release: **0.6.1**. See the [changelog](CHANGELOG.md) and
 > [versioning policy](docs/VERSIONING.md).
 
 ## Why Prollyglot exists
